@@ -3,7 +3,7 @@
 use serde::Serialize;
 
 use crate::{
-    api::{Api, Operador, Permissoes, Pessoa},
+    api::{Api, OpcoesPdv, Operador, Permissoes, Pessoa},
     ativacao::{self, Dispositivo},
     banco::Banco,
     erro::{Erro, Resultado},
@@ -12,6 +12,12 @@ use crate::{
 pub struct SessaoAberta {
     token: String,
     pub operador: OperadorLogado,
+}
+
+impl SessaoAberta {
+    pub fn token_do_operador(&self) -> &str {
+        &self.token
+    }
 }
 
 /// O que a interface recebe. O token não sai do núcleo.
@@ -74,6 +80,35 @@ pub async fn sair(
     dispositivo
         .chamar(banco, api, |token| async move {
             api.sair(&token, token_do_operador).await
+        })
+        .await
+}
+
+/// Só o gerente vê e altera as configurações do PDV. Confere na sessão guardada no núcleo, não na tela.
+pub fn exigir_gerente(sessao: Option<&SessaoAberta>) -> Resultado<&SessaoAberta> {
+    match sessao {
+        None => Err(Erro::novo(
+            "nao_logado",
+            "Entre com um usuário para continuar.",
+        )),
+        Some(aberta) if !aberta.operador.permissoes.configurar_pdv => Err(Erro::novo(
+            "sem_permissao",
+            "Só o gerente acessa as configurações do PDV.",
+        )),
+        Some(aberta) => Ok(aberta),
+    }
+}
+
+pub async fn opcoes(
+    banco: &Banco,
+    dispositivo: &mut Dispositivo<'_>,
+    sessao: &SessaoAberta,
+) -> Resultado<OpcoesPdv> {
+    let api = &Api::nova(&ativacao::vinculo(banco)?.url)?;
+    let operador = sessao.token_do_operador();
+    dispositivo
+        .chamar(banco, api, |token| async move {
+            api.opcoes(&token, operador).await
         })
         .await
 }

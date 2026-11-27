@@ -61,6 +61,30 @@ pub struct Permissoes {
     pub administrador: bool,
     pub aplicar_desconto: bool,
     pub cancelar_venda: bool,
+    /// Gerente: pode ver e alterar as configurações do PDV.
+    #[serde(default)]
+    pub configurar_pdv: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Centro {
+    pub id: u64,
+    pub nome: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanoEntrada {
+    pub id: u64,
+    pub codigo: String,
+    pub nome: String,
+    pub rotulo: String,
+}
+
+/// Listas para o gerente escolher na configuração do caixa.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpcoesPdv {
+    pub centros: Vec<Centro>,
+    pub planos_entrada: Vec<PlanoEntrada>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -169,6 +193,15 @@ impl Api {
             .post(format!("{}/sessoes", self.base))
             .bearer_auth(token)
             .json(&corpo);
+        self.enviar(pedido).await.map_err(|(erro, _)| erro)
+    }
+
+    pub async fn opcoes(&self, token: &str, token_do_operador: &str) -> Resultado<OpcoesPdv> {
+        let pedido = self
+            .cliente
+            .get(format!("{}/configuracoes-pdv/opcoes", self.base))
+            .bearer_auth(token)
+            .header("X-PDV-Operador", token_do_operador);
         self.enviar(pedido).await.map_err(|(erro, _)| erro)
     }
 

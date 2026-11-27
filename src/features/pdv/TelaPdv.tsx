@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { LogOut } from "lucide-react";
+import { LogOut, Settings } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { consultaDaSessao } from "@/features/login/consultas";
@@ -33,6 +33,12 @@ export function TelaPdv() {
         </div>
         <div className="flex items-center gap-4">
           <p className="text-sm">{sessao?.operador.nome}</p>
+          {sessao?.permissoes.configurar_pdv && (
+            <Button variant="outline" onClick={() => navigate({ to: "/configuracoes" })}>
+              <Settings aria-hidden />
+              Configurações
+            </Button>
+          )}
           <Button variant="outline" onClick={() => saida.mutate()} disabled={saida.isPending}>
             <LogOut aria-hidden />
             Sair

@@ -108,12 +108,24 @@ impl Servidor {
                 200,
                 json!({"operadores": [{"id": 7, "nome": "Maria", "email": "maria@loja.com"}]}),
             ),
-            "POST /api/pdv/v1/sessoes" if corpo["password"] == "certa" => (
-                201,
+            "POST /api/pdv/v1/sessoes"
+                if corpo["password"] == "certa" || corpo["password"] == "gerente" =>
+            {
+                let gerente = corpo["password"] == "gerente";
+                (
+                    201,
+                    json!({
+                        "token": "op", "operador": {"id": 7, "nome": "Maria"},
+                        "permissoes": {"administrador": false, "aplicar_desconto": true, "cancelar_venda": false, "configurar_pdv": gerente},
+                        "desconto_maximo_percentual": "10.00"
+                    }),
+                )
+            }
+            "GET /api/pdv/v1/configuracoes-pdv/opcoes" => (
+                200,
                 json!({
-                    "token": "op", "operador": {"id": 7, "nome": "Maria"},
-                    "permissoes": {"administrador": false, "aplicar_desconto": true, "cancelar_venda": false},
-                    "desconto_maximo_percentual": "10.00"
+                    "centros": [{"id": 1, "nome": "Loja principal"}],
+                    "planos_entrada": [{"id": 40, "codigo": "1.1.01", "nome": "Vendas", "rotulo": "1.1.01 - Vendas"}]
                 }),
             ),
             "POST /api/pdv/v1/sessoes" => (
@@ -124,7 +136,12 @@ impl Servidor {
             "DELETE /api/pdv/v1/sessoes" => (204, Value::Null),
             "GET /api/pdv/v1/terminal" => (
                 200,
-                json!({"terminal": {"id": 1, "codigo": "principal", "nome": "Balcão", "removido": false}, "configurado": true}),
+                json!({
+                    "terminal": {"id": 1, "codigo": "principal", "nome": "Balcão", "removido": false, "centro_custo_id": 1},
+                    "configurado": true,
+                    "opcoes": {"modo_busca": "pesquisa", "desconto_maximo_percentual": 15},
+                    "impressao": {"comprovante": "CLIQUE", "nota_promissoria": "DESATIVADO", "nfce": "nfc_perguntar"}
+                }),
             ),
             _ => (404, json!({})),
         }
@@ -332,5 +349,83 @@ fn sem_conexao_o_computador_continua_vinculado() {
         .unwrap_err();
         assert_eq!(erro.codigo, "sem_conexao");
         assert!(estado(&banco).unwrap().is_some());
+    });
+}
+
+#[test]
+fn so_o_gerente_le_salva_e_consulta_as_configuracoes_do_pdv() {
+    use crate::configuracao::{
+        self, Caixa, Comprovante, ConfiguracaoPdv, ModoBusca, NotaPromissoria, Operacao,
+        PoliticaNfce,
+    };
+    use crate::sessao::{entrar, exigir_gerente, opcoes};
+
+    let url = subir(Arc::new(Mutex::new(Servidor::default())));
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true)
+            .await
+            .unwrap();
+        let mut dispositivo = Dispositivo {
+            cofre: &cofre,
+            token: &mut token,
+        };
+
+        // Os valores iniciais vêm do GET /terminal, e o plano de contas fica para o gerente escolher.
+        atualizar(&banco, &mut dispositivo).await.unwrap();
+        let inicial = configuracao::ler(&banco).unwrap();
+        assert_eq!(inicial.centro_custo_id, Some(1));
+        assert_eq!(inicial.plano_contas_id, None);
+        assert_eq!(inicial.comprovante, Comprovante::Clique);
+        assert_eq!(inicial.operacao.modo_busca, ModoBusca::Pesquisa);
+
+        // Operador comum não passa do gate.
+        let comum = entrar(&banco, &mut dispositivo, "maria@loja.com", "certa")
+            .await
+            .unwrap();
+        assert_eq!(
+            exigir_gerente(Some(&comum)).err().unwrap().codigo,
+            "sem_permissao"
+        );
+        assert_eq!(exigir_gerente(None).err().unwrap().codigo, "nao_logado");
+
+        // Gerente consulta as listas e salva.
+        let gerente = entrar(&banco, &mut dispositivo, "maria@loja.com", "gerente")
+            .await
+            .unwrap();
+        exigir_gerente(Some(&gerente)).unwrap();
+        let listas = opcoes(&banco, &mut dispositivo, &gerente).await.unwrap();
+        assert_eq!(listas.planos_entrada[0].codigo, "1.1.01");
+
+        let nova = ConfiguracaoPdv {
+            centro_custo_id: Some(1),
+            plano_contas_id: Some(40),
+            comprovante: Comprovante::Automatica,
+            nota_promissoria: NotaPromissoria::Desativado,
+            nfce: PoliticaNfce::Automatica,
+            caixa: Caixa {
+                codigo: "principal".into(),
+                nome: "Caixa 2".into(),
+                centro_custo_id: None,
+                serie_nfce: Some(2),
+                numero_nfce: Some(15),
+            },
+            operacao: Operacao::default(),
+        };
+        configuracao::salvar(&banco, &nova).unwrap();
+        assert_eq!(configuracao::ler(&banco).unwrap(), nova);
+
+        // Uma configuração recusada não altera a que está salva.
+        let invalida = ConfiguracaoPdv {
+            plano_contas_id: None,
+            ..nova.clone()
+        };
+        assert_eq!(
+            configuracao::salvar(&banco, &invalida).unwrap_err().codigo,
+            "configuracao_invalida"
+        );
+        assert_eq!(configuracao::ler(&banco).unwrap(), nova);
     });
 }

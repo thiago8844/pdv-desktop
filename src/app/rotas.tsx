@@ -10,6 +10,7 @@ import {
 import { queryClient } from "@/app/consultas";
 import { TelaAtivacao } from "@/features/ativacao/TelaAtivacao";
 import { consultaDaSessao } from "@/features/login/consultas";
+import { TelaConfiguracoes } from "@/features/configuracoes/TelaConfiguracoes";
 import { TelaLogin } from "@/features/login/TelaLogin";
 import { TelaPdv } from "@/features/pdv/TelaPdv";
 import { consultaDoTerminal } from "@/features/terminal/consultas";
@@ -51,6 +52,19 @@ const login = createRoute({
   component: TelaLogin,
 });
 
+const configuracoes = createRoute({
+  getParentRoute: () => raiz,
+  path: "/configuracoes",
+  beforeLoad: async () => {
+    if (!(await liberado())) throw redirect({ to: "/ativacao" });
+    const sessao = await queryClient.fetchQuery(consultaDaSessao);
+    if (!sessao) throw redirect({ to: "/login" });
+    // Só o gerente: a tela e o núcleo conferem a mesma permissão.
+    if (!sessao.permissoes.configurar_pdv) throw redirect({ to: "/" });
+  },
+  component: TelaConfiguracoes,
+});
+
 const ativacao = createRoute({
   getParentRoute: () => raiz,
   path: "/ativacao",
@@ -61,7 +75,7 @@ const ativacao = createRoute({
 });
 
 export const router = createRouter({
-  routeTree: raiz.addChildren([pdv, login, ativacao]),
+  routeTree: raiz.addChildren([pdv, login, configuracoes, ativacao]),
   // O aplicativo não tem barra de endereço: o histórico fica em memória.
   history: createMemoryHistory({ initialEntries: ["/"] }),
 });

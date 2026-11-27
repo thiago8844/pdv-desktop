@@ -4,6 +4,7 @@ mod banco;
 mod chave;
 mod cofre;
 mod comandos;
+mod configuracao;
 mod erro;
 mod sessao;
 #[cfg(test)]
@@ -42,6 +43,9 @@ pub fn run() {
             comandos::entrar,
             comandos::operador_logado,
             comandos::sair,
+            comandos::ler_configuracao_pdv,
+            comandos::salvar_configuracao_pdv,
+            comandos::buscar_opcoes_pdv,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o PDV");

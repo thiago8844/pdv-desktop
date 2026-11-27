@@ -5,10 +5,11 @@ use std::sync::Arc;
 use tauri::{State, async_runtime::Mutex};
 
 use crate::{
-    api::Operador,
+    api::{OpcoesPdv, Operador},
     ativacao::{self, Dispositivo, EstadoDoTerminal, TokenGuardado},
     banco::Banco,
     cofre::CofreDoSistema,
+    configuracao::{self, ConfiguracaoPdv},
     erro::{Erro, Resultado},
     sessao::{self, OperadorLogado, SessaoAberta},
 };
@@ -162,6 +163,47 @@ pub async fn sair(app: State<'_, Aplicacao>) -> Resultado<()> {
             let _ = sessao::sair(&banco, &mut dispositivo, &aberta).await;
         }
         Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ler_configuracao_pdv(app: State<'_, Aplicacao>) -> Resultado<ConfiguracaoPdv> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.lock().await;
+    sessao::exigir_gerente(memoria.sessao.as_ref())?;
+    configuracao::ler(&banco)
+}
+
+#[tauri::command]
+pub async fn salvar_configuracao_pdv(
+    app: State<'_, Aplicacao>,
+    configuracao: ConfiguracaoPdv,
+) -> Resultado<()> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.lock().await;
+    sessao::exigir_gerente(memoria.sessao.as_ref())?;
+    configuracao::salvar(&banco, &configuracao)
+}
+
+#[tauri::command]
+pub async fn buscar_opcoes_pdv(app: State<'_, Aplicacao>) -> Resultado<OpcoesPdv> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let Memoria { token, sessao } = &mut *memoria;
+        let aberta = sessao::exigir_gerente(sessao.as_ref())?;
+        sessao::opcoes(
+            &banco,
+            &mut Dispositivo {
+                cofre: &CofreDoSistema,
+                token,
+            },
+            aberta,
+        )
+        .await
     })
     .await
 }

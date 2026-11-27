@@ -25,13 +25,71 @@ export type Operador = { id: number; nome: string; email: string };
 
 export type OperadorLogado = {
   operador: { id: number; nome: string };
-  permissoes: { administrador: boolean; aplicar_desconto: boolean; cancelar_venda: boolean };
+  permissoes: { administrador: boolean; aplicar_desconto: boolean; cancelar_venda: boolean; configurar_pdv: boolean };
   desconto_maximo_percentual: string;
 };
 
 export const estadoDoTerminal = () => invoke<EstadoDoTerminal | null>("estado_do_terminal");
 export const ativarTerminal = (chave: string) => invoke<void>("ativar_terminal", { chave });
 export const atualizarTerminal = () => invoke<void>("atualizar_terminal");
+
+export type Comprovante = "DESATIVADO" | "CLIQUE" | "AUTOMATICA";
+export type NotaPromissoria = "DESATIVADO" | "CLIQUE";
+export type PoliticaNfce = "nfc_nao" | "nfc_perguntar" | "nfc_automatica";
+export type ModoBusca = "autocomplete" | "memoria" | "pesquisa";
+
+export type Turno = { nome: string; inicio: string; fim: string };
+
+export type CaixaLocal = {
+  codigo: string;
+  nome: string;
+  centro_custo_id: number | null;
+  serie_nfce: number | null;
+  numero_nfce: number | null;
+};
+
+export type Operacao = {
+  modo_busca: ModoBusca;
+  validar_estoque: boolean;
+  controlar_caixa: boolean;
+  turnos_habilitados: boolean;
+  turnos: Turno[];
+  permitir_sangria: boolean;
+  permitir_suprimento: boolean;
+  exigir_motivo_movimentacao: boolean;
+  conferencia_cega: boolean;
+  exigir_justificativa_diferenca: boolean;
+  alerta_saldo_maximo: string | null;
+  exigir_cliente: boolean;
+  exigir_cliente_saldo_aberto: boolean;
+  permitir_venda_prazo: boolean;
+  permitir_alterar_preco: boolean;
+  permitir_desconto: boolean;
+  desconto_maximo_percentual: string;
+  permitir_troco: boolean;
+  permitir_cupons_espera: boolean;
+  operador_pode_cancelar: boolean;
+};
+
+export type ConfiguracaoPdv = {
+  centro_custo_id: number | null;
+  plano_contas_id: number | null;
+  comprovante: Comprovante;
+  nota_promissoria: NotaPromissoria;
+  nfce: PoliticaNfce;
+  caixa: CaixaLocal;
+  operacao: Operacao;
+};
+
+export type OpcoesPdv = {
+  centros: { id: number; nome: string }[];
+  planos_entrada: { id: number; codigo: string; nome: string; rotulo: string }[];
+};
+
+export const lerConfiguracaoPdv = () => invoke<ConfiguracaoPdv>("ler_configuracao_pdv");
+export const salvarConfiguracaoPdv = (configuracao: ConfiguracaoPdv) =>
+  invoke<void>("salvar_configuracao_pdv", { configuracao });
+export const buscarOpcoesPdv = () => invoke<OpcoesPdv>("buscar_opcoes_pdv");
 
 export const desvincularTerminal = () => invoke<void>("desvincular_terminal");
 export const listarOperadores = () => invoke<Operador[]>("listar_operadores");
