@@ -68,6 +68,7 @@ Quando o token do dispositivo vencer, repita o passo 5. Quando o do operador est
 | `GET /status` | nenhuma | `200` |
 | `POST /ativacoes` | código de ativação | `201` |
 | `POST /dispositivos/tokens` | assinatura | `201` |
+| `DELETE /dispositivos` | dispositivo | `204` |
 | `GET /terminal` | dispositivo | `200` |
 | `GET /operadores` | dispositivo | `200` |
 | `GET /catalogo` | dispositivo | `200` |
@@ -152,6 +153,10 @@ Regras do `instante_ms`:
 Em `401 instante_invalido` o corpo traz `agora_ms`: calcule o desvio do relógio local e assine de novo.
 
 Erros: `401 assinatura_invalida` · `401 instante_invalido` · `403 dispositivo_revogado`.
+
+### `DELETE /dispositivos`
+
+Sem corpo. O próprio computador se desvincula: é revogado, as autorizações offline dele deixam de valer e o caixa fica livre para uma nova chave. Envie a fila antes.
 
 ### `GET /terminal`
 
