@@ -185,6 +185,18 @@ impl Api {
             .map_err(|(erro, _)| erro)
     }
 
+    pub async fn desvincular(&self, token: &str) -> Resultado<()> {
+        let pedido = self
+            .cliente
+            .delete(format!("{}/dispositivos", self.base))
+            .bearer_auth(token);
+        // `204` não tem corpo.
+        self.enviar::<Value>(pedido)
+            .await
+            .map(|_| ())
+            .map_err(|(erro, _)| erro)
+    }
+
     /// Em caso de erro devolve também o corpo, que pode trazer dados para a recuperação.
     async fn enviar<T: DeserializeOwned>(
         &self,

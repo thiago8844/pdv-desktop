@@ -17,7 +17,9 @@ use tauri::async_runtime::block_on;
 use serde_json::Value;
 
 use crate::{
-    ativacao::{Dispositivo, TokenGuardado, ativar, atualizar, estado, mensagem_do_token},
+    ativacao::{
+        Dispositivo, TokenGuardado, ativar, atualizar, desvincular, estado, mensagem_do_token,
+    },
     banco::Banco,
     cofre::Cofre,
     erro::{Erro, Resultado},
@@ -41,6 +43,11 @@ impl Cofre for CofreEmMemoria {
             .unwrap()
             .clone()
             .ok_or_else(|| Erro::novo("cofre_indisponivel", "vazio"))
+    }
+
+    fn apagar(&self) -> Resultado<()> {
+        *self.0.lock().unwrap() = None;
+        Ok(())
     }
 }
 
@@ -113,6 +120,7 @@ impl Servidor {
                 422,
                 json!({"codigo": "credenciais_invalidas", "message": "E-mail ou senha incorretos."}),
             ),
+            "DELETE /api/pdv/v1/dispositivos" => (204, Value::Null),
             "DELETE /api/pdv/v1/sessoes" => (204, Value::Null),
             "GET /api/pdv/v1/terminal" => (
                 200,
@@ -267,5 +275,62 @@ fn lista_os_operadores_entra_com_a_senha_e_sai() {
         sessao::sair(&banco, &mut dispositivo, &aberta)
             .await
             .unwrap();
+    });
+}
+
+#[test]
+fn desvincula_o_computador_e_permite_liberar_de_novo() {
+    let url = subir(Arc::new(Mutex::new(Servidor::default())));
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true)
+            .await
+            .unwrap();
+        desvincular(
+            &banco,
+            &mut Dispositivo {
+                cofre: &cofre,
+                token: &mut token,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(estado(&banco).unwrap().is_none());
+        assert!(cofre.ler().is_err());
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true)
+            .await
+            .unwrap();
+    });
+}
+
+#[test]
+fn sem_conexao_o_computador_continua_vinculado() {
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+    let url = subir(Arc::new(Mutex::new(Servidor::default())));
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true)
+            .await
+            .unwrap();
+        // Porta sem ninguém ouvindo, como uma queda de rede.
+        let mut vinculo = crate::ativacao::vinculo(&banco).unwrap();
+        vinculo.url = "http://127.0.0.1:1".into();
+        banco.gravar("vinculo", &vinculo).unwrap();
+
+        let erro = desvincular(
+            &banco,
+            &mut Dispositivo {
+                cofre: &cofre,
+                token: &mut token,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(erro.codigo, "sem_conexao");
+        assert!(estado(&banco).unwrap().is_some());
     });
 }

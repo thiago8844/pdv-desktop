@@ -33,6 +33,7 @@ export const estadoDoTerminal = () => invoke<EstadoDoTerminal | null>("estado_do
 export const ativarTerminal = (chave: string) => invoke<void>("ativar_terminal", { chave });
 export const atualizarTerminal = () => invoke<void>("atualizar_terminal");
 
+export const desvincularTerminal = () => invoke<void>("desvincular_terminal");
 export const listarOperadores = () => invoke<Operador[]>("listar_operadores");
 export const entrar = (email: string, senha: string) => invoke<OperadorLogado>("entrar", { email, senha });
 export const operadorLogado = () => invoke<OperadorLogado | null>("operador_logado");

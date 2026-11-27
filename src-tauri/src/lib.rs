@@ -37,6 +37,7 @@ pub fn run() {
             comandos::estado_do_terminal,
             comandos::ativar_terminal,
             comandos::atualizar_terminal,
+            comandos::desvincular_terminal,
             comandos::listar_operadores,
             comandos::entrar,
             comandos::operador_logado,

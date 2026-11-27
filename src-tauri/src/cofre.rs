@@ -7,6 +7,7 @@ const CONTA: &str = "chave-do-dispositivo";
 pub trait Cofre: Send + Sync {
     fn guardar(&self, segredo: &str) -> Resultado<()>;
     fn ler(&self) -> Resultado<String>;
+    fn apagar(&self) -> Resultado<()>;
 }
 
 /// Cofre de credenciais do sistema operacional.
@@ -29,6 +30,12 @@ impl Cofre for CofreDoSistema {
     fn ler(&self) -> Resultado<String> {
         keyring::Entry::new(SERVICO, CONTA)
             .and_then(|e| e.get_password())
+            .map_err(falha)
+    }
+
+    fn apagar(&self) -> Resultado<()> {
+        keyring::Entry::new(SERVICO, CONTA)
+            .and_then(|e| e.delete_credential())
             .map_err(falha)
     }
 }

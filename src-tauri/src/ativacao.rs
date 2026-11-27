@@ -142,6 +142,42 @@ pub async fn atualizar(banco: &Banco, dispositivo: &mut Dispositivo<'_>) -> Resu
     banco.gravar(DADOS_DO_TERMINAL, &dados)
 }
 
+/// Libera o caixa no servidor e esquece o vínculo neste computador. Sem conexão nada muda, senão o
+/// painel continuaria mostrando o caixa ocupado.
+pub async fn desvincular(banco: &Banco, dispositivo: &mut Dispositivo<'_>) -> Resultado<()> {
+    let vinculo = vinculo(banco)?;
+
+    if !vinculo.revogado {
+        let api = &Api::nova(&vinculo.url)?;
+        let resposta = dispositivo
+            .chamar(
+                banco,
+                api,
+                |token| async move { api.desvincular(&token).await },
+            )
+            .await;
+        match resposta {
+            // O servidor já não reconhece este computador: resta limpar o que está aqui.
+            Err(erro)
+                if !matches!(
+                    erro.codigo.as_str(),
+                    "dispositivo_revogado" | "assinatura_invalida"
+                ) =>
+            {
+                return Err(erro);
+            }
+            _ => {}
+        }
+    }
+
+    banco.apagar(VINCULO)?;
+    banco.apagar(DADOS_DO_TERMINAL)?;
+    dispositivo.token.0 = None;
+    // Uma nova liberação grava outra chave por cima, então uma falha aqui não impede nada.
+    let _ = dispositivo.cofre.apagar();
+    Ok(())
+}
+
 /// O token do dispositivo vale uma hora e fica só na memória.
 #[derive(Default)]
 pub struct TokenGuardado(Option<(String, Instant)>);

@@ -73,6 +73,27 @@ pub async fn atualizar_terminal(app: State<'_, Aplicacao>) -> Resultado<()> {
 }
 
 #[tauri::command]
+pub async fn desvincular_terminal(app: State<'_, Aplicacao>) -> Resultado<()> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        ativacao::desvincular(
+            &banco,
+            &mut Dispositivo {
+                cofre: &CofreDoSistema,
+                token: &mut memoria.token,
+            },
+        )
+        .await?;
+        *memoria = Memoria::default();
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn listar_operadores(app: State<'_, Aplicacao>) -> Resultado<Vec<Operador>> {
     let banco = app.banco.clone();
     let memoria = app.memoria.clone();
