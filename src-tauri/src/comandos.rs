@@ -5,16 +5,24 @@ use std::sync::Arc;
 use tauri::{State, async_runtime::Mutex};
 
 use crate::{
-    ativacao::{self, EstadoDoTerminal},
+    api::Operador,
+    ativacao::{self, Dispositivo, EstadoDoTerminal, TokenGuardado},
     banco::Banco,
     cofre::CofreDoSistema,
     erro::{Erro, Resultado},
+    sessao::{self, OperadorLogado, SessaoAberta},
 };
+
+#[derive(Default)]
+pub struct Memoria {
+    token: TokenGuardado,
+    sessao: Option<SessaoAberta>,
+}
 
 pub struct Aplicacao {
     pub banco: Arc<Banco>,
-    /// Uma operação de ativação por vez: o código é de uso único e o instante assinado só pode crescer.
-    pub dispositivo: Mutex<()>,
+    /// Uma chamada à API por vez: o código de ativação é de uso único e o instante assinado só pode crescer.
+    pub memoria: Arc<Mutex<Memoria>>,
 }
 
 #[tauri::command]
@@ -24,11 +32,12 @@ pub fn estado_do_terminal(app: State<'_, Aplicacao>) -> Resultado<Option<EstadoD
 
 #[tauri::command]
 pub async fn ativar_terminal(app: State<'_, Aplicacao>, chave: String) -> Resultado<()> {
-    let _vez = app.dispositivo.lock().await;
     let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
     let nome = gethostname::gethostname().to_string_lossy().into_owned();
 
     em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
         ativacao::ativar(
             &banco,
             &CofreDoSistema,
@@ -36,23 +45,111 @@ pub async fn ativar_terminal(app: State<'_, Aplicacao>, chave: String) -> Result
             &nome,
             cfg!(debug_assertions),
         )
-        .await
+        .await?;
+        // O que estava na memória era do vínculo anterior.
+        *memoria = Memoria::default();
+        Ok(())
     })
     .await
 }
 
 #[tauri::command]
 pub async fn atualizar_terminal(app: State<'_, Aplicacao>) -> Resultado<()> {
-    let _vez = app.dispositivo.lock().await;
     let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
 
-    em_segundo_plano(async move { ativacao::atualizar(&banco, &CofreDoSistema).await }).await
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        ativacao::atualizar(
+            &banco,
+            &mut Dispositivo {
+                cofre: &CofreDoSistema,
+                token: &mut memoria.token,
+            },
+        )
+        .await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn listar_operadores(app: State<'_, Aplicacao>) -> Resultado<Vec<Operador>> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        sessao::operadores(
+            &banco,
+            &mut Dispositivo {
+                cofre: &CofreDoSistema,
+                token: &mut memoria.token,
+            },
+        )
+        .await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn entrar(
+    app: State<'_, Aplicacao>,
+    email: String,
+    senha: String,
+) -> Resultado<OperadorLogado> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let mut dispositivo = Dispositivo {
+            cofre: &CofreDoSistema,
+            token: &mut memoria.token,
+        };
+        let aberta = sessao::entrar(&banco, &mut dispositivo, &email, &senha).await?;
+        let operador = aberta.operador.clone();
+        memoria.sessao = Some(aberta);
+        Ok(operador)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn operador_logado(app: State<'_, Aplicacao>) -> Resultado<Option<OperadorLogado>> {
+    Ok(app
+        .memoria
+        .lock()
+        .await
+        .sessao
+        .as_ref()
+        .map(|s| s.operador.clone()))
+}
+
+#[tauri::command]
+pub async fn sair(app: State<'_, Aplicacao>) -> Resultado<()> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        if let Some(aberta) = memoria.sessao.take() {
+            let mut dispositivo = Dispositivo {
+                cofre: &CofreDoSistema,
+                token: &mut memoria.token,
+            };
+            // A saída local não depende da rede.
+            let _ = sessao::sair(&banco, &mut dispositivo, &aberta).await;
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// O cofre do sistema bloqueia a thread, então a tarefa roda fora das threads do executor.
-async fn em_segundo_plano<F>(tarefa: F) -> Resultado<()>
+async fn em_segundo_plano<T, F>(tarefa: F) -> Resultado<T>
 where
-    F: std::future::Future<Output = Resultado<()>> + Send + 'static,
+    T: Send + 'static,
+    F: std::future::Future<Output = Resultado<T>> + Send + 'static,
 {
     tauri::async_runtime::spawn_blocking(move || tauri::async_runtime::block_on(tarefa))
         .await

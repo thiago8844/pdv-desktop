@@ -6,12 +6,23 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde_json::json;
 use tauri::async_runtime::block_on;
 
-use super::*;
+use serde_json::Value;
+
+use crate::{
+    ativacao::{Dispositivo, TokenGuardado, ativar, atualizar, estado, mensagem_do_token},
+    banco::Banco,
+    cofre::Cofre,
+    erro::{Erro, Resultado},
+    sessao,
+};
 
 const RELOGIO_DO_SERVIDOR: i64 = 1_000;
 
@@ -86,6 +97,23 @@ impl Servidor {
                 }
                 (201, json!({"token": "t"}))
             }
+            "GET /api/pdv/v1/operadores" => (
+                200,
+                json!({"operadores": [{"id": 7, "nome": "Maria", "email": "maria@loja.com"}]}),
+            ),
+            "POST /api/pdv/v1/sessoes" if corpo["password"] == "certa" => (
+                201,
+                json!({
+                    "token": "op", "operador": {"id": 7, "nome": "Maria"},
+                    "permissoes": {"administrador": false, "aplicar_desconto": true, "cancelar_venda": false},
+                    "desconto_maximo_percentual": "10.00"
+                }),
+            ),
+            "POST /api/pdv/v1/sessoes" => (
+                422,
+                json!({"codigo": "credenciais_invalidas", "message": "E-mail ou senha incorretos."}),
+            ),
+            "DELETE /api/pdv/v1/sessoes" => (204, Value::Null),
             "GET /api/pdv/v1/terminal" => (
                 200,
                 json!({"terminal": {"id": 1, "codigo": "principal", "nome": "Balcão", "removido": false}, "configurado": true}),
@@ -143,6 +171,8 @@ fn ativa_baixa_os_dados_e_reconhece_a_revogacao() {
     let url = subir(servidor.clone());
     let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
 
+    let mut token = TokenGuardado::default();
+
     block_on(async {
         assert!(estado(&banco).unwrap().is_none());
 
@@ -158,16 +188,32 @@ fn ativa_baixa_os_dados_e_reconhece_a_revogacao() {
         let repetida = ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true).await;
         assert_eq!(repetida.unwrap_err().codigo, "ja_ativado");
 
-        atualizar(&banco, &cofre).await.unwrap();
+        atualizar(
+            &banco,
+            &mut Dispositivo {
+                cofre: &cofre,
+                token: &mut token,
+            },
+        )
+        .await
+        .unwrap();
         let atual = estado(&banco).unwrap().unwrap();
         assert_eq!(atual.terminal.nome, "Balcão");
         assert_eq!(atual.dados.unwrap()["configurado"], true);
 
         servidor.lock().unwrap().revogado = true;
-        assert_eq!(
-            atualizar(&banco, &cofre).await.unwrap_err().codigo,
-            "dispositivo_revogado"
-        );
+        // Sem token guardado, o pedido do próximo revela a revogação.
+        token = TokenGuardado::default();
+        let erro = atualizar(
+            &banco,
+            &mut Dispositivo {
+                cofre: &cofre,
+                token: &mut token,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(erro.codigo, "dispositivo_revogado");
         assert!(estado(&banco).unwrap().unwrap().revogado);
     });
 }
@@ -188,4 +234,38 @@ fn codigo_recusado_nao_deixa_o_computador_vinculado() {
 
     assert_eq!(erro.codigo, "codigo_invalido");
     assert!(estado(&banco).unwrap().is_none());
+}
+
+#[test]
+fn lista_os_operadores_entra_com_a_senha_e_sai() {
+    let url = subir(Arc::new(Mutex::new(Servidor::default())));
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true)
+            .await
+            .unwrap();
+        let mut dispositivo = Dispositivo {
+            cofre: &cofre,
+            token: &mut token,
+        };
+
+        let operadores = sessao::operadores(&banco, &mut dispositivo).await.unwrap();
+        assert_eq!(operadores[0].nome, "Maria");
+
+        let recusada =
+            sessao::entrar(&banco, &mut dispositivo, &operadores[0].email, "errada").await;
+        assert_eq!(recusada.err().unwrap().codigo, "credenciais_invalidas");
+        let vazia = sessao::entrar(&banco, &mut dispositivo, &operadores[0].email, "").await;
+        assert_eq!(vazia.err().unwrap().codigo, "senha_vazia");
+
+        let aberta = sessao::entrar(&banco, &mut dispositivo, &operadores[0].email, "certa")
+            .await
+            .unwrap();
+        assert_eq!(aberta.operador.operador.id, 7);
+        sessao::sair(&banco, &mut dispositivo, &aberta)
+            .await
+            .unwrap();
+    });
 }

@@ -9,7 +9,9 @@ import {
 
 import { queryClient } from "@/app/consultas";
 import { TelaAtivacao } from "@/features/ativacao/TelaAtivacao";
-import { TelaInicial } from "@/features/inicio/TelaInicial";
+import { consultaDaSessao } from "@/features/login/consultas";
+import { TelaLogin } from "@/features/login/TelaLogin";
+import { TelaPdv } from "@/features/pdv/TelaPdv";
 import { consultaDoTerminal } from "@/features/terminal/consultas";
 import { mensagemDeErro } from "@/lib/comandos";
 
@@ -29,13 +31,24 @@ const liberado = async () => {
   return estado !== null && !estado.revogado;
 };
 
-const inicio = createRoute({
+const pdv = createRoute({
   getParentRoute: () => raiz,
   path: "/",
   beforeLoad: async () => {
     if (!(await liberado())) throw redirect({ to: "/ativacao" });
+    if (!(await queryClient.fetchQuery(consultaDaSessao))) throw redirect({ to: "/login" });
   },
-  component: TelaInicial,
+  component: TelaPdv,
+});
+
+const login = createRoute({
+  getParentRoute: () => raiz,
+  path: "/login",
+  beforeLoad: async () => {
+    if (!(await liberado())) throw redirect({ to: "/ativacao" });
+    if (await queryClient.fetchQuery(consultaDaSessao)) throw redirect({ to: "/" });
+  },
+  component: TelaLogin,
 });
 
 const ativacao = createRoute({
@@ -48,7 +61,7 @@ const ativacao = createRoute({
 });
 
 export const router = createRouter({
-  routeTree: raiz.addChildren([inicio, ativacao]),
+  routeTree: raiz.addChildren([pdv, login, ativacao]),
   // O aplicativo não tem barra de endereço: o histórico fica em memória.
   history: createMemoryHistory({ initialEntries: ["/"] }),
 });

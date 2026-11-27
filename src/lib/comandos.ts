@@ -21,9 +21,22 @@ export type EstadoDoTerminal = {
   dados: DadosDoTerminal | null;
 };
 
+export type Operador = { id: number; nome: string; email: string };
+
+export type OperadorLogado = {
+  operador: { id: number; nome: string };
+  permissoes: { administrador: boolean; aplicar_desconto: boolean; cancelar_venda: boolean };
+  desconto_maximo_percentual: string;
+};
+
 export const estadoDoTerminal = () => invoke<EstadoDoTerminal | null>("estado_do_terminal");
 export const ativarTerminal = (chave: string) => invoke<void>("ativar_terminal", { chave });
 export const atualizarTerminal = () => invoke<void>("atualizar_terminal");
+
+export const listarOperadores = () => invoke<Operador[]>("listar_operadores");
+export const entrar = (email: string, senha: string) => invoke<OperadorLogado>("entrar", { email, senha });
+export const operadorLogado = () => invoke<OperadorLogado | null>("operador_logado");
+export const sair = () => invoke<void>("sair");
 
 export function mensagemDeErro(erro: unknown): string {
   if (typeof erro === "object" && erro && "mensagem" in erro) return String(erro.mensagem);

@@ -1,6 +1,6 @@
 //! Liberação deste computador como terminal de um caixa e atualização dos dados dele.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
@@ -17,6 +17,8 @@ use crate::{
 
 const VINCULO: &str = "vinculo";
 const DADOS_DO_TERMINAL: &str = "dados_do_terminal";
+/// Margem antes da uma hora do servidor.
+const VALIDADE_DO_TOKEN: Duration = Duration::from_secs(50 * 60);
 
 /// O que identifica este computador no servidor.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,6 +38,19 @@ pub struct EstadoDoTerminal {
     pub terminal: Terminal,
     pub revogado: bool,
     pub dados: Option<Value>,
+}
+
+pub fn vinculo(banco: &Banco) -> Resultado<Vinculo> {
+    banco
+        .ler::<Vinculo>(VINCULO)?
+        .ok_or_else(|| Erro::novo("nao_ativado", "Este computador ainda não foi liberado."))
+}
+
+/// Revogado no painel: só uma nova ativação resolve.
+pub fn marcar_revogado(banco: &Banco) -> Resultado<()> {
+    let mut vinculo = vinculo(banco)?;
+    vinculo.revogado = true;
+    banco.gravar(VINCULO, &vinculo)
 }
 
 pub fn estado(banco: &Banco) -> Resultado<Option<EstadoDoTerminal>> {
@@ -109,29 +124,82 @@ pub async fn ativar(
 }
 
 /// Baixa os dados do caixa e da empresa. Pode ser repetido a qualquer momento.
-pub async fn atualizar(banco: &Banco, cofre: &dyn Cofre) -> Resultado<()> {
-    let mut vinculo = banco
-        .ler::<Vinculo>(VINCULO)?
-        .ok_or_else(|| Erro::novo("nao_ativado", "Este computador ainda não foi liberado."))?;
-    let api = Api::nova(&vinculo.url)?;
+pub async fn atualizar(banco: &Banco, dispositivo: &mut Dispositivo<'_>) -> Resultado<()> {
+    let mut vinculo = vinculo(banco)?;
+    let api = &Api::nova(&vinculo.url)?;
+    let dados = dispositivo
+        .chamar(
+            banco,
+            api,
+            |token| async move { api.terminal(&token).await },
+        )
+        .await?;
 
-    let token = match token_do_dispositivo(&api, cofre, &vinculo.dispositivo_id).await {
-        Ok(token) => token,
-        Err(erro) => {
-            if erro.codigo == "dispositivo_revogado" {
-                vinculo.revogado = true;
-                banco.gravar(VINCULO, &vinculo)?;
-            }
-            return Err(erro);
-        }
-    };
-
-    let dados = api.terminal(&token).await?;
     if let Ok(terminal) = serde_json::from_value::<Terminal>(dados["terminal"].clone()) {
         vinculo.terminal = terminal;
         banco.gravar(VINCULO, &vinculo)?;
     }
     banco.gravar(DADOS_DO_TERMINAL, &dados)
+}
+
+/// O token do dispositivo vale uma hora e fica só na memória.
+#[derive(Default)]
+pub struct TokenGuardado(Option<(String, Instant)>);
+
+/// O necessário para falar com a API em nome deste computador.
+pub struct Dispositivo<'a> {
+    pub cofre: &'a dyn Cofre,
+    pub token: &'a mut TokenGuardado,
+}
+
+impl Dispositivo<'_> {
+    /// Executa uma chamada autenticada, pedindo um token novo quando o guardado não serve mais.
+    pub async fn chamar<T, F>(
+        &mut self,
+        banco: &Banco,
+        api: &Api,
+        chamada: impl Fn(String) -> F,
+    ) -> Resultado<T>
+    where
+        F: Future<Output = Resultado<T>>,
+    {
+        let mut renovado = false;
+        let resultado = loop {
+            let token = match &self.token.0 {
+                Some((token, desde)) if desde.elapsed() < VALIDADE_DO_TOKEN => token.clone(),
+                _ => {
+                    renovado = true;
+                    let dispositivo_id = vinculo(banco)?.dispositivo_id;
+                    match token_do_dispositivo(api, self.cofre, &dispositivo_id).await {
+                        Ok(token) => {
+                            self.token.0 = Some((token.clone(), Instant::now()));
+                            token
+                        }
+                        Err(erro) => break Err(erro),
+                    }
+                }
+            };
+
+            match chamada(token).await {
+                Err(erro)
+                    if !renovado
+                        && matches!(erro.codigo.as_str(), "token_expirado" | "token_invalido") =>
+                {
+                    self.token.0 = None;
+                }
+                outro => break outro,
+            }
+        };
+
+        if resultado
+            .as_ref()
+            .is_err_and(|erro| erro.codigo == "dispositivo_revogado")
+        {
+            self.token.0 = None;
+            marcar_revogado(banco)?;
+        }
+        resultado
+    }
 }
 
 async fn token_do_dispositivo(
@@ -175,7 +243,7 @@ async fn token_do_dispositivo(
     }
 }
 
-fn mensagem_do_token(dispositivo_id: &str, instante_ms: i64) -> String {
+pub(crate) fn mensagem_do_token(dispositivo_id: &str, instante_ms: i64) -> String {
     format!("pdv-token-v1\n{dispositivo_id}\n{instante_ms}")
 }
 
@@ -185,6 +253,3 @@ fn agora_ms() -> i64 {
         .map(|d| d.as_millis() as i64)
         .unwrap_or_default()
 }
-
-#[cfg(test)]
-mod testes;

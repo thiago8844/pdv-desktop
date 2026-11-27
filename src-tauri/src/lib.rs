@@ -5,6 +5,9 @@ mod chave;
 mod cofre;
 mod comandos;
 mod erro;
+mod sessao;
+#[cfg(test)]
+mod testes;
 
 use std::sync::Arc;
 
@@ -26,7 +29,7 @@ pub fn run() {
             let banco = banco::Banco::abrir(&pasta.join("pdv.sqlite3"))?;
             app.manage(comandos::Aplicacao {
                 banco: Arc::new(banco),
-                dispositivo: Default::default(),
+                memoria: Default::default(),
             });
             Ok(())
         })
@@ -34,6 +37,10 @@ pub fn run() {
             comandos::estado_do_terminal,
             comandos::ativar_terminal,
             comandos::atualizar_terminal,
+            comandos::listar_operadores,
+            comandos::entrar,
+            comandos::operador_logado,
+            comandos::sair,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o PDV");

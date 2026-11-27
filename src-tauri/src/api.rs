@@ -38,6 +38,39 @@ pub struct Token {
     pub token: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Operador {
+    pub id: u64,
+    pub nome: String,
+    pub email: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Operadores {
+    operadores: Vec<Operador>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Pessoa {
+    pub id: u64,
+    pub nome: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Permissoes {
+    pub administrador: bool,
+    pub aplicar_desconto: bool,
+    pub cancelar_venda: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Sessao {
+    pub token: String,
+    pub operador: Pessoa,
+    pub permissoes: Permissoes,
+    pub desconto_maximo_percentual: String,
+}
+
 /// Erro de `/dispositivos/tokens`, com o relógio do servidor quando o do computador está fora.
 pub struct ErroDeToken {
     pub erro: Erro,
@@ -116,6 +149,40 @@ impl Api {
             .get(format!("{}/terminal", self.base))
             .bearer_auth(token);
         self.enviar(pedido).await.map_err(|(erro, _)| erro)
+    }
+
+    pub async fn operadores(&self, token: &str) -> Resultado<Vec<Operador>> {
+        let pedido = self
+            .cliente
+            .get(format!("{}/operadores", self.base))
+            .bearer_auth(token);
+        self.enviar::<Operadores>(pedido)
+            .await
+            .map(|r| r.operadores)
+            .map_err(|(erro, _)| erro)
+    }
+
+    pub async fn entrar(&self, token: &str, email: &str, senha: &str) -> Resultado<Sessao> {
+        let corpo = json!({ "email": email, "password": senha });
+        let pedido = self
+            .cliente
+            .post(format!("{}/sessoes", self.base))
+            .bearer_auth(token)
+            .json(&corpo);
+        self.enviar(pedido).await.map_err(|(erro, _)| erro)
+    }
+
+    pub async fn sair(&self, token: &str, token_do_operador: &str) -> Resultado<()> {
+        let pedido = self
+            .cliente
+            .delete(format!("{}/sessoes", self.base))
+            .bearer_auth(token)
+            .header("X-PDV-Operador", token_do_operador);
+        // `204` não tem corpo.
+        self.enviar::<Value>(pedido)
+            .await
+            .map(|_| ())
+            .map_err(|(erro, _)| erro)
     }
 
     /// Em caso de erro devolve também o corpo, que pode trazer dados para a recuperação.
