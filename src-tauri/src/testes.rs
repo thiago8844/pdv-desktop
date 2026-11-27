@@ -134,6 +134,15 @@ impl Servidor {
             ),
             "DELETE /api/pdv/v1/dispositivos" => (204, Value::Null),
             "DELETE /api/pdv/v1/sessoes" => (204, Value::Null),
+            "POST /api/pdv/v1/operacoes/lote" => {
+                let resultados: Vec<Value> = corpo["operacoes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|op| json!({"id": op["id"], "situacao": "confirmada", "servidor": {"caixa_id": 99}, "divergencias": [], "erro": null}))
+                    .collect();
+                (200, json!({"operacoes": resultados}))
+            }
             "GET /api/pdv/v1/terminal" => (
                 200,
                 json!({
@@ -428,4 +437,124 @@ fn so_o_gerente_le_salva_e_consulta_as_configuracoes_do_pdv() {
         );
         assert_eq!(configuracao::ler(&banco).unwrap(), nova);
     });
+}
+
+#[test]
+fn abre_o_caixa_uma_vez_e_o_envio_confirma_o_id_do_servidor() {
+    use crate::{caixa, fila, sessao::entrar};
+
+    let url = subir(Arc::new(Mutex::new(Servidor::default())));
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true)
+            .await
+            .unwrap();
+        let mut dispositivo = Dispositivo {
+            cofre: &cofre,
+            token: &mut token,
+        };
+        atualizar(&banco, &mut dispositivo).await.unwrap();
+        let maria = entrar(&banco, &mut dispositivo, "maria@loja.com", "certa")
+            .await
+            .unwrap();
+        let operador = maria.operador.operador.clone();
+
+        assert_eq!(
+            caixa::abrir(&banco, &operador, "-1", None)
+                .err()
+                .unwrap()
+                .codigo,
+            "valor_invalido"
+        );
+        assert_eq!(
+            caixa::abrir(&banco, &operador, "1,234", None)
+                .err()
+                .unwrap()
+                .codigo,
+            "valor_invalido"
+        );
+
+        let aberto = caixa::abrir(&banco, &operador, "50,5", None).unwrap();
+        assert_eq!(aberto.valor_abertura, "50.50");
+        assert_eq!(aberto.servidor_caixa_id, None);
+        assert_eq!(fila::resumo(&banco).unwrap().pendentes, 1);
+
+        // A sessão vai embora (o operador deslogou), mas o caixa continua aberto para quem entrar depois.
+        drop(maria);
+        assert_eq!(
+            caixa::abrir(&banco, &operador, "10", None)
+                .err()
+                .unwrap()
+                .codigo,
+            "caixa_ja_aberto"
+        );
+        assert_eq!(
+            caixa::atual(&banco).unwrap().unwrap().operacao_id,
+            aberto.operacao_id
+        );
+
+        fila::enviar(&banco, &mut dispositivo).await.unwrap();
+        let confirmado = caixa::atual(&banco).unwrap().unwrap();
+        assert_eq!(confirmado.servidor_caixa_id, Some(99));
+        assert_eq!(fila::resumo(&banco).unwrap().pendentes, 0);
+    });
+}
+
+#[test]
+fn com_turnos_ligados_o_turno_precisa_existir() {
+    use crate::{
+        api::Pessoa,
+        caixa,
+        configuracao::{
+            self, Caixa, Comprovante, ConfiguracaoPdv, NotaPromissoria, Operacao, PoliticaNfce,
+        },
+    };
+
+    let banco = Banco::em_memoria().unwrap();
+    let operacao = Operacao {
+        turnos_habilitados: true,
+        ..Operacao::default()
+    };
+    configuracao::salvar(
+        &banco,
+        &ConfiguracaoPdv {
+            centro_custo_id: Some(1),
+            plano_contas_id: Some(40),
+            comprovante: Comprovante::Desativado,
+            nota_promissoria: NotaPromissoria::Desativado,
+            nfce: PoliticaNfce::Nao,
+            caixa: Caixa {
+                codigo: "principal".into(),
+                nome: "Caixa 1".into(),
+                centro_custo_id: None,
+                serie_nfce: None,
+                numero_nfce: None,
+            },
+            operacao,
+        },
+    )
+    .unwrap();
+    let operador = Pessoa {
+        id: 7,
+        nome: "Maria".into(),
+    };
+
+    assert_eq!(
+        caixa::abrir(&banco, &operador, "50", None)
+            .err()
+            .unwrap()
+            .codigo,
+        "turno_invalido"
+    );
+    assert_eq!(
+        caixa::abrir(&banco, &operador, "50", Some("Noite"))
+            .err()
+            .unwrap()
+            .codigo,
+        "turno_invalido"
+    );
+    let aberto = caixa::abrir(&banco, &operador, "50", Some("Manhã")).unwrap();
+    assert_eq!(aberto.turno.as_deref(), Some("Manhã"));
 }

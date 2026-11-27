@@ -1,11 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { LogOut, Settings } from "lucide-react";
+import { useEffect } from "react";
 
 import { Button } from "@/components/ui/button";
+import { consultaDoCaixa, consultaDaFila } from "@/features/caixa/consultas";
 import { consultaDaSessao } from "@/features/login/consultas";
 import { consultaDoTerminal } from "@/features/terminal/consultas";
-import { sair } from "@/lib/comandos";
+import { sair, sincronizarFila } from "@/lib/comandos";
 
 // Moldura do PDV: as funcionalidades entram em <main>.
 export function TelaPdv() {
@@ -22,7 +24,18 @@ export function TelaPdv() {
     },
   });
 
+  const { data: caixa } = useQuery(consultaDoCaixa);
+  const { data: fila } = useQuery(consultaDaFila);
+
+  // Ao entrar no PDV, tenta enviar o que ficou na fila (sem conexão, não faz nada).
+  useEffect(() => {
+    void sincronizarFila()
+      .catch(() => undefined)
+      .finally(() => queryClient.invalidateQueries(consultaDaFila));
+  }, [queryClient]);
+
   const empresa = estado?.dados?.empresa;
+  const horaDaAbertura = caixa && new Date(caixa.aberto_em).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 
   return (
     <div className="flex h-screen flex-col">
@@ -30,6 +43,19 @@ export function TelaPdv() {
         <div>
           <p className="font-semibold">{estado?.terminal.nome}</p>
           <p className="text-sm text-muted-foreground">{empresa?.nome_fantasia ?? empresa?.razao_social}</p>
+          {caixa && (
+            <p className="text-xs text-muted-foreground" role="status">
+              Caixa aberto por {caixa.aberto_por.nome} às {horaDaAbertura}
+              {caixa.turno ? ` · ${caixa.turno}` : ""}
+              {caixa.servidor_caixa_id === null ? " · aguardando confirmação" : ""}
+            </p>
+          )}
+          {fila && fila.pendentes > 0 && (
+            <p className="text-xs text-amber-700">
+              {fila.pendentes} {fila.pendentes === 1 ? "operação aguardando envio" : "operações aguardando envio"}
+            </p>
+          )}
+          {fila?.aviso && <p className="text-xs text-destructive">{fila.aviso}</p>}
         </div>
         <div className="flex items-center gap-4">
           <p className="text-sm">{sessao?.operador.nome}</p>

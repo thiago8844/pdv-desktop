@@ -6,8 +6,16 @@ use serde::{Serialize, de::DeserializeOwned};
 use crate::erro::Resultado;
 
 /// Uma entrada por versão do esquema. Nunca altere uma já publicada: acrescente outra.
-const MIGRACOES: &[&str] =
-    &["CREATE TABLE configuracao (chave TEXT PRIMARY KEY, valor TEXT NOT NULL) STRICT;"];
+const MIGRACOES: &[&str] = &[
+    "CREATE TABLE configuracao (chave TEXT PRIMARY KEY, valor TEXT NOT NULL) STRICT;",
+    "CREATE TABLE fila (
+        sequencia INTEGER PRIMARY KEY,
+        id TEXT NOT NULL UNIQUE,
+        operacao TEXT NOT NULL,
+        situacao TEXT NOT NULL CHECK (situacao IN ('pendente', 'confirmada', 'recusada')),
+        resposta TEXT
+    ) STRICT;",
+];
 
 pub struct Banco(Mutex<Connection>);
 
@@ -34,6 +42,12 @@ impl Banco {
         }
 
         Ok(Self(Mutex::new(conexao)))
+    }
+
+    /// Acesso direto à conexão para consultas próprias de um módulo.
+    pub fn com<T>(&self, uso: impl FnOnce(&mut Connection) -> rusqlite::Result<T>) -> Resultado<T> {
+        let mut conexao = self.0.lock().expect("banco local");
+        Ok(uso(&mut conexao)?)
     }
 
     pub fn ler<T: DeserializeOwned>(&self, chave: &str) -> Resultado<Option<T>> {

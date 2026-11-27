@@ -4,6 +4,9 @@ use std::sync::Arc;
 
 use tauri::{State, async_runtime::Mutex};
 
+use crate::caixa::{self, Abertura, CaixaAberto};
+use crate::fila::{self, Resumo};
+
 use crate::{
     api::{OpcoesPdv, Operador},
     ativacao::{self, Dispositivo, EstadoDoTerminal, TokenGuardado},
@@ -206,6 +209,77 @@ pub async fn buscar_opcoes_pdv(app: State<'_, Aplicacao>) -> Resultado<OpcoesPdv
         .await
     })
     .await
+}
+
+/// O caixa é um por computador: quem entra depois encontra o mesmo caixa aberto.
+#[tauri::command]
+pub async fn estado_do_caixa(app: State<'_, Aplicacao>) -> Resultado<Option<CaixaAberto>> {
+    let memoria = app.memoria.lock().await;
+    sessao::exigir_logado(memoria.sessao.as_ref())?;
+    caixa::atual(&app.banco)
+}
+
+#[tauri::command]
+pub async fn opcoes_de_abertura(app: State<'_, Aplicacao>) -> Resultado<Abertura> {
+    let memoria = app.memoria.lock().await;
+    sessao::exigir_logado(memoria.sessao.as_ref())?;
+    caixa::opcoes_de_abertura(&app.banco)
+}
+
+#[tauri::command]
+pub async fn abrir_caixa(
+    app: State<'_, Aplicacao>,
+    valor: String,
+    turno: Option<String>,
+) -> Resultado<CaixaAberto> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let operador = sessao::exigir_logado(memoria.sessao.as_ref())?
+            .operador
+            .operador
+            .clone();
+        caixa::abrir(&banco, &operador, &valor, turno.as_deref())?;
+        let Memoria { token, .. } = &mut *memoria;
+        // Tenta enviar já. Sem conexão, a abertura fica na fila e segue no próximo envio.
+        let _ = fila::enviar(
+            &banco,
+            &mut Dispositivo {
+                cofre: &CofreDoSistema,
+                token,
+            },
+        )
+        .await;
+        caixa::atual(&banco)?.ok_or_else(|| Erro::novo("caixa_perdido", "O caixa não foi gravado."))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sincronizar_fila(app: State<'_, Aplicacao>) -> Resultado<Resumo> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let Memoria { token, .. } = &mut *memoria;
+        fila::enviar(
+            &banco,
+            &mut Dispositivo {
+                cofre: &CofreDoSistema,
+                token,
+            },
+        )
+        .await
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn estado_da_fila(app: State<'_, Aplicacao>) -> Resultado<Resumo> {
+    fila::resumo(&app.banco)
 }
 
 /// O cofre do sistema bloqueia a thread, então a tarefa roda fora das threads do executor.

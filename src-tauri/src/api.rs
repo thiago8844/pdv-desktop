@@ -230,6 +230,23 @@ impl Api {
             .map_err(|(erro, _)| erro)
     }
 
+    /// Envia até 50 operações. Devolve a situação de cada uma, na mesma ordem.
+    pub async fn lote(&self, token: &str, operacoes: &[Value]) -> Resultado<Vec<Value>> {
+        #[derive(Deserialize)]
+        struct Lote {
+            operacoes: Vec<Value>,
+        }
+        let pedido = self
+            .cliente
+            .post(format!("{}/operacoes/lote", self.base))
+            .bearer_auth(token)
+            .json(&json!({ "operacoes": operacoes }));
+        self.enviar::<Lote>(pedido)
+            .await
+            .map(|lote| lote.operacoes)
+            .map_err(|(erro, _)| erro)
+    }
+
     /// Em caso de erro devolve também o corpo, que pode trazer dados para a recuperação.
     async fn enviar<T: DeserializeOwned>(
         &self,

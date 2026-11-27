@@ -1,11 +1,13 @@
 mod api;
 mod ativacao;
 mod banco;
+mod caixa;
 mod chave;
 mod cofre;
 mod comandos;
 mod configuracao;
 mod erro;
+mod fila;
 mod sessao;
 #[cfg(test)]
 mod testes;
@@ -46,6 +48,11 @@ pub fn run() {
             comandos::ler_configuracao_pdv,
             comandos::salvar_configuracao_pdv,
             comandos::buscar_opcoes_pdv,
+            comandos::estado_do_caixa,
+            comandos::opcoes_de_abertura,
+            comandos::abrir_caixa,
+            comandos::sincronizar_fila,
+            comandos::estado_da_fila,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o PDV");

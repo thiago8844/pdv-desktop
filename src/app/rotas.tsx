@@ -10,6 +10,8 @@ import {
 import { queryClient } from "@/app/consultas";
 import { TelaAtivacao } from "@/features/ativacao/TelaAtivacao";
 import { consultaDaSessao } from "@/features/login/consultas";
+import { TelaAbrirCaixa } from "@/features/caixa/TelaAbrirCaixa";
+import { consultaDaAbertura, consultaDoCaixa } from "@/features/caixa/consultas";
 import { TelaConfiguracoes } from "@/features/configuracoes/TelaConfiguracoes";
 import { TelaLogin } from "@/features/login/TelaLogin";
 import { TelaPdv } from "@/features/pdv/TelaPdv";
@@ -38,6 +40,11 @@ const pdv = createRoute({
   beforeLoad: async () => {
     if (!(await liberado())) throw redirect({ to: "/ativacao" });
     if (!(await queryClient.fetchQuery(consultaDaSessao))) throw redirect({ to: "/login" });
+    // Sem caixa aberto, a primeira tela é a de abertura (quando o controle de caixa está ligado).
+    const abertura = await queryClient.fetchQuery(consultaDaAbertura);
+    if (abertura.controlar_caixa && (await queryClient.fetchQuery(consultaDoCaixa)) === null) {
+      throw redirect({ to: "/abrir-caixa" });
+    }
   },
   component: TelaPdv,
 });
@@ -65,6 +72,18 @@ const configuracoes = createRoute({
   component: TelaConfiguracoes,
 });
 
+const abrirCaixa = createRoute({
+  getParentRoute: () => raiz,
+  path: "/abrir-caixa",
+  beforeLoad: async () => {
+    if (!(await liberado())) throw redirect({ to: "/ativacao" });
+    if (!(await queryClient.fetchQuery(consultaDaSessao))) throw redirect({ to: "/login" });
+    const abertura = await queryClient.fetchQuery(consultaDaAbertura);
+    if (!abertura.controlar_caixa || (await queryClient.fetchQuery(consultaDoCaixa)) !== null) throw redirect({ to: "/" });
+  },
+  component: TelaAbrirCaixa,
+});
+
 const ativacao = createRoute({
   getParentRoute: () => raiz,
   path: "/ativacao",
@@ -75,7 +94,7 @@ const ativacao = createRoute({
 });
 
 export const router = createRouter({
-  routeTree: raiz.addChildren([pdv, login, configuracoes, ativacao]),
+  routeTree: raiz.addChildren([pdv, login, configuracoes, abrirCaixa, ativacao]),
   // O aplicativo não tem barra de endereço: o histórico fica em memória.
   history: createMemoryHistory({ initialEntries: ["/"] }),
 });

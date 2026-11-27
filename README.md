@@ -19,7 +19,9 @@ cd src-tauri && cargo test      # testes do núcleo
 | `src/lib/comandos.ts` | chamadas ao núcleo Rust |
 | `src-tauri/src` | regras, banco local (SQLite), cofre e API |
 
-Telas: liberação do computador, login (usuário e senha), PDV (`src/features/pdv`) e configurações (`src/features/configuracoes`, só gerente). A sessão do operador fica só na memória do núcleo.
+Telas: liberação do computador, login (usuário e senha), abertura do caixa (`src/features/caixa`), PDV (`src/features/pdv`) e configurações (`src/features/configuracoes`, só gerente).
+
+Caixa: um por computador (`src-tauri/src/caixa.rs`). Quem entra depois continua o caixa aberto. A abertura passa pela fila de envio (`src-tauri/src/fila.rs`): fica gravada no banco e sai para `POST /operacoes/lote` em ordem. A sessão do operador fica só na memória do núcleo.
 
 Configurações do PDV: ficam só neste computador (`src-tauri/src/configuracao.rs`), com as mesmas opções do web. O núcleo confere a permissão de gerente em cada leitura e gravação.
 

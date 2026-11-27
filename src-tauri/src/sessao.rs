@@ -84,6 +84,11 @@ pub async fn sair(
         .await
 }
 
+/// Qualquer operador logado no computador, inclusive quem entrou depois de outro abrir o caixa.
+pub fn exigir_logado(sessao: Option<&SessaoAberta>) -> Resultado<&SessaoAberta> {
+    sessao.ok_or_else(|| Erro::novo("nao_logado", "Entre com um usuário para continuar."))
+}
+
 /// Só o gerente vê e altera as configurações do PDV. Confere na sessão guardada no núcleo, não na tela.
 pub fn exigir_gerente(sessao: Option<&SessaoAberta>) -> Resultado<&SessaoAberta> {
     match sessao {

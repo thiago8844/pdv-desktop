@@ -91,6 +91,25 @@ export const salvarConfiguracaoPdv = (configuracao: ConfiguracaoPdv) =>
   invoke<void>("salvar_configuracao_pdv", { configuracao });
 export const buscarOpcoesPdv = () => invoke<OpcoesPdv>("buscar_opcoes_pdv");
 
+export type CaixaAberto = {
+  operacao_id: string;
+  aberto_por: { id: number; nome: string };
+  turno: string | null;
+  valor_abertura: string;
+  aberto_em: string;
+  servidor_caixa_id: number | null;
+};
+
+export type Abertura = { controlar_caixa: boolean; turnos_habilitados: boolean; turnos: Turno[] };
+
+export type ResumoDaFila = { pendentes: number; aviso: string | null };
+
+export const estadoDoCaixa = () => invoke<CaixaAberto | null>("estado_do_caixa");
+export const opcoesDeAbertura = () => invoke<Abertura>("opcoes_de_abertura");
+export const abrirCaixa = (valor: string, turno: string | null) => invoke<CaixaAberto>("abrir_caixa", { valor, turno });
+export const sincronizarFila = () => invoke<ResumoDaFila>("sincronizar_fila");
+export const estadoDaFila = () => invoke<ResumoDaFila>("estado_da_fila");
+
 export const desvincularTerminal = () => invoke<void>("desvincular_terminal");
 export const listarOperadores = () => invoke<Operador[]>("listar_operadores");
 export const entrar = (email: string, senha: string) => invoke<OperadorLogado>("entrar", { email, senha });
