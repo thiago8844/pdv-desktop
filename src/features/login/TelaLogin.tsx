@@ -83,7 +83,20 @@ export function TelaLogin() {
         </CardHeader>
         <CardContent>
           <form onSubmit={formulario.handleSubmit((dados) => login.mutate(dados))} className="flex flex-col gap-3" noValidate>
-            <Label htmlFor="operador">Usuário</Label>
+            <div className="flex items-center justify-between">
+              <Label htmlFor="operador">Usuário</Label>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => operadores.refetch()}
+                disabled={operadores.isFetching || login.isPending}
+                aria-label="Atualizar lista de usuários"
+              >
+                <RefreshCw className={operadores.isFetching ? "animate-spin" : undefined} aria-hidden />
+                Atualizar lista
+              </Button>
+            </div>
             <Controller
               control={formulario.control}
               name="email"
