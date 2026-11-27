@@ -69,6 +69,7 @@ Quando o token do dispositivo vencer, repita o passo 5. Quando o do operador est
 | `POST /ativacoes` | código de ativação | `201` |
 | `POST /dispositivos/tokens` | assinatura | `201` |
 | `GET /terminal` | dispositivo | `200` |
+| `GET /operadores` | dispositivo | `200` |
 | `GET /catalogo` | dispositivo | `200` |
 | `GET /estoque/saldos` | dispositivo | `200` |
 | `GET /clientes` | dispositivo e operador | `200` |
@@ -193,6 +194,18 @@ Erros: `401 assinatura_invalida` · `401 instante_invalido` · `403 dispositivo_
 - `configurado: false` significa que faltam centro de custo ou plano de contas nas configurações do PDV. Não deixe vender.
 - `terminal.removido: true` significa que o caixa saiu das configurações ou deixou de ser Desktop. O login passa a responder `403 terminal_removido`.
 - `impressao.comprovante`: `DESATIVADO`, `CLIQUE` ou `AUTOMATICA`. `nota_promissoria`: `DESATIVADO` ou `CLIQUE`. `nfce`: `nfc_nao`, `nfc_perguntar` ou `nfc_automatica`. Os três vêm `null` se o PDV nunca foi configurado.
+
+### `GET /operadores`
+
+Quem pode entrar neste terminal, em ordem de nome, para a tela de login. São os usuários com a permissão **PDV**; a conta de suporte não aparece.
+
+```json
+{ "operadores": [{ "id": 7, "nome": "Maria", "email": "maria@minhaloja.com.br" }] }
+```
+
+O aplicativo mostra o nome e envia o `email` escolhido, com a senha, em `POST /sessoes`.
+
+Erros: `403 terminal_removido`.
 
 ### `POST /sessoes`
 
