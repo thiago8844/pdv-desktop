@@ -1,0 +1,171 @@
+//! Cliente de `/api/pdv/v1`. O contrato está em `docs/api-pdv/README.md`.
+
+use std::time::Duration;
+
+use reqwest::{Client, RequestBuilder, redirect::Policy};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+use crate::erro::{Erro, Resultado};
+
+pub const PROTOCOLO: u32 = 1;
+
+#[derive(Debug, Deserialize)]
+pub struct Status {
+    pub servico: String,
+    pub protocolo: u32,
+    pub protocolo_minimo: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Terminal {
+    pub id: u64,
+    pub codigo: String,
+    pub nome: String,
+    #[serde(default)]
+    pub removido: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Ativacao {
+    pub dispositivo_id: String,
+    pub terminal: Terminal,
+    pub chave_publica_servidor: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Token {
+    pub token: String,
+}
+
+/// Erro de `/dispositivos/tokens`, com o relógio do servidor quando o do computador está fora.
+pub struct ErroDeToken {
+    pub erro: Erro,
+    pub agora_ms: Option<i64>,
+}
+
+pub struct Api {
+    cliente: Client,
+    base: String,
+}
+
+impl Api {
+    pub fn nova(url: &str) -> Resultado<Self> {
+        let cliente = Client::builder()
+            .timeout(Duration::from_secs(15))
+            // Um redirecionamento levaria o código ou o token para outro endereço.
+            .redirect(Policy::none())
+            .user_agent(concat!("ClickFinancasPDV/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|e| Erro::novo("rede", format!("Não foi possível preparar a conexão: {e}")))?;
+
+        Ok(Self {
+            cliente,
+            base: format!("{url}/api/pdv/v1"),
+        })
+    }
+
+    pub async fn status(&self) -> Resultado<Status> {
+        self.enviar(self.cliente.get(format!("{}/status", self.base)))
+            .await
+            .map_err(|(erro, _)| erro)
+    }
+
+    pub async fn ativar(
+        &self,
+        codigo: &str,
+        chave_publica: &str,
+        nome_maquina: &str,
+    ) -> Resultado<Ativacao> {
+        let corpo = json!({
+            "codigo": codigo,
+            "chave_publica": chave_publica,
+            "nome_maquina": nome_maquina,
+            "versao_app": env!("CARGO_PKG_VERSION"),
+        });
+        let pedido = self
+            .cliente
+            .post(format!("{}/ativacoes", self.base))
+            .json(&corpo);
+        self.enviar(pedido).await.map_err(|(erro, _)| erro)
+    }
+
+    pub async fn token(
+        &self,
+        dispositivo_id: &str,
+        instante_ms: i64,
+        assinatura: &str,
+    ) -> Result<Token, ErroDeToken> {
+        let corpo = json!({ "dispositivo_id": dispositivo_id, "instante_ms": instante_ms, "assinatura": assinatura });
+        let pedido = self
+            .cliente
+            .post(format!("{}/dispositivos/tokens", self.base))
+            .json(&corpo);
+
+        self.enviar(pedido)
+            .await
+            .map_err(|(erro, corpo)| ErroDeToken {
+                erro,
+                agora_ms: corpo["agora_ms"].as_i64(),
+            })
+    }
+
+    pub async fn terminal(&self, token: &str) -> Resultado<Value> {
+        let pedido = self
+            .cliente
+            .get(format!("{}/terminal", self.base))
+            .bearer_auth(token);
+        self.enviar(pedido).await.map_err(|(erro, _)| erro)
+    }
+
+    /// Em caso de erro devolve também o corpo, que pode trazer dados para a recuperação.
+    async fn enviar<T: DeserializeOwned>(
+        &self,
+        pedido: RequestBuilder,
+    ) -> Result<T, (Erro, Value)> {
+        let resposta = pedido
+            .header("Accept", "application/json")
+            .header("X-PDV-Protocolo", PROTOCOLO.to_string())
+            .send()
+            .await
+            .map_err(|_| {
+                let erro = Erro::novo(
+                    "sem_conexao",
+                    "Não foi possível falar com o ClickFinanças. Confira a internet.",
+                );
+                (erro, Value::Null)
+            })?;
+
+        let status = resposta.status();
+        let corpo: Value = resposta.json().await.unwrap_or(Value::Null);
+
+        if status.is_success() {
+            return serde_json::from_value(corpo).map_err(|_| {
+                let erro = Erro::novo(
+                    "resposta_invalida",
+                    "O servidor respondeu em um formato inesperado.",
+                );
+                (erro, Value::Null)
+            });
+        }
+
+        let codigo = corpo["codigo"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| match status.as_u16() {
+                422 => "dados_invalidos".into(),
+                429 => "muitas_tentativas".into(),
+                _ => format!("http_{}", status.as_u16()),
+            });
+        let mensagem = match status.as_u16() {
+            429 if corpo["codigo"].is_null() => "Muitas tentativas. Aguarde um minuto.".to_string(),
+            _ => corpo["message"]
+                .as_str()
+                .filter(|texto| !texto.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("O servidor respondeu com o erro {}.", status.as_u16())),
+        };
+
+        Err((Erro::novo(codigo, mensagem), corpo))
+    }
+}

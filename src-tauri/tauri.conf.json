@@ -12,9 +12,11 @@
   "app": {
     "windows": [
       {
-        "title": "pdv-desktop",
-        "width": 800,
-        "height": 600
+        "title": "PDV ClickFinanças",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 1024,
+        "minHeight": 680
       }
     ],
     "security": {

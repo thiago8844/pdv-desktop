@@ -1,14 +1,40 @@
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
+mod api;
+mod ativacao;
+mod banco;
+mod chave;
+mod cofre;
+mod comandos;
+mod erro;
+
+use std::sync::Arc;
+
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet])
+        // Duas instâncias disputariam o mesmo banco e a mesma identidade do dispositivo.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _pasta| {
+            if let Some(janela) = app.get_webview_window("main") {
+                let _ = janela.unminimize();
+                let _ = janela.set_focus();
+            }
+        }))
+        .setup(|app| {
+            let pasta = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&pasta)?;
+            let banco = banco::Banco::abrir(&pasta.join("pdv.sqlite3"))?;
+            app.manage(comandos::Aplicacao {
+                banco: Arc::new(banco),
+                dispositivo: Default::default(),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            comandos::estado_do_terminal,
+            comandos::ativar_terminal,
+            comandos::atualizar_terminal,
+        ])
         .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .expect("erro ao iniciar o PDV");
 }

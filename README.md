@@ -1,7 +1,23 @@
-# Tauri + React + Typescript
+# PDV ClickFinanças (desktop)
 
-This template should help get you started developing with Tauri, React and Typescript in Vite.
+Tauri 2, React, TypeScript e Tailwind. Produto: `docs/especificacao-pdv-desktop.md`. API: `docs/api-pdv/README.md`.
 
-## Recommended IDE Setup
+```bash
+pnpm tauri dev                  # aplicativo em desenvolvimento
+pnpm test                       # testes da interface
+pnpm build                      # checagem de tipos e build da interface
+cd src-tauri && cargo test      # testes do núcleo
+```
 
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+## Organização
+
+| Pasta | Conteúdo |
+|---|---|
+| `src/app` | rotas e provedores |
+| `src/features/<assunto>` | telas e consultas de cada assunto |
+| `src/components/ui` | componentes do shadcn |
+| `src/lib/comandos.ts` | chamadas ao núcleo Rust |
+| `src-tauri/src` | regras, banco local (SQLite), cofre e API |
+
+A interface não fala com a API nem com o banco: chama comandos do Rust.
+Em desenvolvimento a chave de liberação pode apontar para um endereço `http`; no build final só `https`.
