@@ -5,6 +5,7 @@ use std::sync::Arc;
 use tauri::{State, async_runtime::Mutex};
 
 use crate::caixa::{self, Abertura, CaixaAberto};
+use crate::catalogo::{self, Situacao};
 use crate::fila::{self, Resumo};
 
 use crate::{
@@ -280,6 +281,31 @@ pub async fn sincronizar_fila(app: State<'_, Aplicacao>) -> Resultado<Resumo> {
 #[tauri::command]
 pub fn estado_da_fila(app: State<'_, Aplicacao>) -> Resultado<Resumo> {
     fila::resumo(&app.banco)
+}
+
+#[tauri::command]
+pub async fn sincronizar_catalogo(app: State<'_, Aplicacao>) -> Resultado<Situacao> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let Memoria { token, .. } = &mut *memoria;
+        catalogo::sincronizar(
+            &banco,
+            &mut Dispositivo {
+                cofre: &CofreDoSistema,
+                token,
+            },
+        )
+        .await
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn estado_do_catalogo(app: State<'_, Aplicacao>) -> Resultado<Situacao> {
+    catalogo::situacao(&app.banco)
 }
 
 /// O cofre do sistema bloqueia a thread, então a tarefa roda fora das threads do executor.

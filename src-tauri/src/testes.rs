@@ -55,6 +55,8 @@ impl Cofre for CofreEmMemoria {
 struct Servidor {
     chave_publica: Option<[u8; 32]>,
     revogado: bool,
+    /// Quando ligado, o próximo pedido com cursor recebe `410 catalogo_reiniciar` (e desliga).
+    expirar_cursor: bool,
 }
 
 impl Servidor {
@@ -143,6 +145,27 @@ impl Servidor {
                     .collect();
                 (200, json!({"operacoes": resultados}))
             }
+            r if r.starts_with("GET /api/pdv/v1/catalogo") => match r.split_once("&cursor=") {
+                None => (
+                    200,
+                    json!({"cursor": "1-2", "tem_mais": true, "itens": [
+                        {"tipo": "produto", "id": 12, "removido": false, "dados": {"nome": "Jogo de copos", "preco": "45.90000"}},
+                        {"tipo": "produto", "id": 31, "removido": false, "dados": {"nome": "Vaso"}},
+                        {"tipo": "forma_pagamento", "id": 3, "removido": false, "dados": {"nome": "Dinheiro"}}
+                    ]}),
+                ),
+                Some(_) if self.expirar_cursor => {
+                    self.expirar_cursor = false;
+                    (410, json!({"codigo": "catalogo_reiniciar", "message": "Recomece."}))
+                }
+                Some(_) => (
+                    200,
+                    json!({"cursor": "2-9", "tem_mais": false, "itens": [
+                        {"tipo": "produto", "id": 31, "removido": true, "dados": null},
+                        {"tipo": "vendedor", "id": 5, "removido": false, "dados": {"nome": "Maria"}}
+                    ]}),
+                ),
+            },
             "GET /api/pdv/v1/terminal" => (
                 200,
                 json!({
@@ -557,4 +580,44 @@ fn com_turnos_ligados_o_turno_precisa_existir() {
     );
     let aberto = caixa::abrir(&banco, &operador, "50", Some("Manhã")).unwrap();
     assert_eq!(aberto.turno.as_deref(), Some("Manhã"));
+}
+
+#[test]
+fn baixa_o_catalogo_por_paginas_e_recomeca_quando_o_cursor_expira() {
+    use crate::catalogo;
+
+    let servidor = Arc::new(Mutex::new(Servidor::default()));
+    let url = subir(servidor.clone());
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true)
+            .await
+            .unwrap();
+        let mut dispositivo = Dispositivo {
+            cofre: &cofre,
+            token: &mut token,
+        };
+        atualizar(&banco, &mut dispositivo).await.unwrap();
+
+        assert!(!catalogo::situacao(&banco).unwrap().baixado);
+
+        // Duas páginas: a segunda remove o vaso (id 31) e acrescenta uma vendedora.
+        let situacao = catalogo::sincronizar(&banco, &mut dispositivo).await.unwrap();
+        assert!(situacao.baixado);
+        assert_eq!(
+            (situacao.produtos, situacao.formas_pagamento, situacao.vendedores),
+            (1, 1, 1)
+        );
+
+        // O servidor perde o cursor: o computador apaga o catálogo e baixa tudo de novo.
+        servidor.lock().unwrap().expirar_cursor = true;
+        let refeito = catalogo::sincronizar(&banco, &mut dispositivo).await.unwrap();
+        assert!(!servidor.lock().unwrap().expirar_cursor);
+        assert_eq!(
+            (refeito.produtos, refeito.formas_pagamento, refeito.vendedores),
+            (1, 1, 1)
+        );
+    });
 }

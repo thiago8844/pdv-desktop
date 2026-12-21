@@ -5,9 +5,13 @@ import { useEffect } from "react";
 
 import { Button } from "@/components/ui/button";
 import { consultaDoCaixa, consultaDaFila } from "@/features/caixa/consultas";
+import { consultaDoCatalogo } from "@/features/catalogo/consultas";
 import { consultaDaSessao } from "@/features/login/consultas";
 import { consultaDoTerminal } from "@/features/terminal/consultas";
-import { sair, sincronizarFila } from "@/lib/comandos";
+import { sair, sincronizarCatalogo, sincronizarFila } from "@/lib/comandos";
+
+// Intervalo entre as atualizações do catálogo enquanto o PDV está aberto.
+const INTERVALO_DO_CATALOGO_MS = 2 * 60_000;
 
 // Moldura do PDV: as funcionalidades entram em <main>.
 export function TelaPdv() {
@@ -26,12 +30,24 @@ export function TelaPdv() {
 
   const { data: caixa } = useQuery(consultaDoCaixa);
   const { data: fila } = useQuery(consultaDaFila);
+  const { data: catalogo } = useQuery(consultaDoCatalogo);
 
   // Ao entrar no PDV, tenta enviar o que ficou na fila (sem conexão, não faz nada).
   useEffect(() => {
     void sincronizarFila()
       .catch(() => undefined)
       .finally(() => queryClient.invalidateQueries(consultaDaFila));
+  }, [queryClient]);
+
+  // Baixa o catálogo ao entrar e de tempos em tempos. Sem conexão, mantém o que já estava gravado.
+  useEffect(() => {
+    const atualizar = () =>
+      sincronizarCatalogo()
+        .catch(() => undefined)
+        .finally(() => queryClient.invalidateQueries(consultaDoCatalogo));
+    void atualizar();
+    const intervalo = window.setInterval(() => void atualizar(), INTERVALO_DO_CATALOGO_MS);
+    return () => window.clearInterval(intervalo);
   }, [queryClient]);
 
   const empresa = estado?.dados?.empresa;
@@ -56,6 +72,13 @@ export function TelaPdv() {
             </p>
           )}
           {fila?.aviso && <p className="text-xs text-destructive">{fila.aviso}</p>}
+          {catalogo && (
+            <p className="text-xs text-muted-foreground" role="status">
+              {catalogo.baixado
+                ? `Catálogo: ${catalogo.produtos} produtos, ${catalogo.formas_pagamento} formas de pagamento, ${catalogo.vendedores} vendedores`
+                : "Catálogo ainda não baixado: a venda espera a conexão"}
+            </p>
+          )}
         </div>
         <div className="flex items-center gap-4">
           <p className="text-sm">{sessao?.operador.nome}</p>

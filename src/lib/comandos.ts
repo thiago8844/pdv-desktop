@@ -110,6 +110,16 @@ export const abrirCaixa = (valor: string, turno: string | null) => invoke<CaixaA
 export const sincronizarFila = () => invoke<ResumoDaFila>("sincronizar_fila");
 export const estadoDaFila = () => invoke<ResumoDaFila>("estado_da_fila");
 
+export type SituacaoDoCatalogo = {
+  baixado: boolean;
+  produtos: number;
+  formas_pagamento: number;
+  vendedores: number;
+};
+
+export const sincronizarCatalogo = () => invoke<SituacaoDoCatalogo>("sincronizar_catalogo");
+export const estadoDoCatalogo = () => invoke<SituacaoDoCatalogo>("estado_do_catalogo");
+
 export const desvincularTerminal = () => invoke<void>("desvincular_terminal");
 export const listarOperadores = () => invoke<Operador[]>("listar_operadores");
 export const entrar = (email: string, senha: string) => invoke<OperadorLogado>("entrar", { email, senha });

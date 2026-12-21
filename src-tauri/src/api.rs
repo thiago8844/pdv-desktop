@@ -95,6 +95,23 @@ pub struct Sessao {
     pub desconto_maximo_percentual: String,
 }
 
+/// Um registro do catálogo. `removido` apaga o registro local; senão `dados` substitui o que houver.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ItemCatalogo {
+    pub tipo: String,
+    pub id: i64,
+    pub removido: bool,
+    pub dados: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PaginaCatalogo {
+    /// Texto opaco: guarde-o junto com os itens e envie-o na próxima página.
+    pub cursor: String,
+    pub tem_mais: bool,
+    pub itens: Vec<ItemCatalogo>,
+}
+
 /// Erro de `/dispositivos/tokens`, com o relógio do servidor quando o do computador está fora.
 pub struct ErroDeToken {
     pub erro: Erro,
@@ -104,6 +121,19 @@ pub struct ErroDeToken {
 pub struct Api {
     cliente: Client,
     base: String,
+}
+
+/// Codifica para uso em query string: mantém só letras, números e `-._~`.
+fn codificar(texto: &str) -> String {
+    texto
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (byte as char).to_string()
+            }
+            outro => format!("%{outro:02X}"),
+        })
+        .collect()
 }
 
 impl Api {
@@ -245,6 +275,23 @@ impl Api {
             .await
             .map(|lote| lote.operacoes)
             .map_err(|(erro, _)| erro)
+    }
+
+    /// Uma página do catálogo: tudo o que mudou depois de `cursor`, ou tudo se ele for `None`.
+    pub async fn catalogo(
+        &self,
+        token: &str,
+        cursor: Option<&str>,
+        limite: u32,
+    ) -> Resultado<PaginaCatalogo> {
+        // O cursor é texto opaco: codificado aqui para não depender do formato dele.
+        let mut url = format!("{}/catalogo?limite={limite}", self.base);
+        if let Some(cursor) = cursor {
+            url.push_str("&cursor=");
+            url.push_str(&codificar(cursor));
+        }
+        let pedido = self.cliente.get(url).bearer_auth(token);
+        self.enviar(pedido).await.map_err(|(erro, _)| erro)
     }
 
     /// Em caso de erro devolve também o corpo, que pode trazer dados para a recuperação.

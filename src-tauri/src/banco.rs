@@ -15,6 +15,13 @@ const MIGRACOES: &[&str] = &[
         situacao TEXT NOT NULL CHECK (situacao IN ('pendente', 'confirmada', 'recusada')),
         resposta TEXT
     ) STRICT;",
+    // Catálogo baixado de GET /catalogo: um registro por tipo e id, com os dados como JSON.
+    "CREATE TABLE catalogo (
+        tipo TEXT NOT NULL,
+        id INTEGER NOT NULL,
+        dados TEXT NOT NULL,
+        PRIMARY KEY (tipo, id)
+    ) STRICT;",
 ];
 
 pub struct Banco(Mutex<Connection>);

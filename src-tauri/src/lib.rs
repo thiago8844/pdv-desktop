@@ -2,6 +2,7 @@ mod api;
 mod ativacao;
 mod banco;
 mod caixa;
+mod catalogo;
 mod chave;
 mod cofre;
 mod comandos;
@@ -53,6 +54,8 @@ pub fn run() {
             comandos::abrir_caixa,
             comandos::sincronizar_fila,
             comandos::estado_da_fila,
+            comandos::sincronizar_catalogo,
+            comandos::estado_do_catalogo,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o PDV");
