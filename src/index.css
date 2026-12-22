@@ -128,8 +128,10 @@
     @apply font-sans;
     }
 }
-/* Comprovante de venda (80 mm): escondido na tela, é a única coisa que aparece ao imprimir. */
-.comprovante-impressao {
+/* Comprovante de venda (80 mm) e nota promissória: escondidos na tela. Ao imprimir, só aparece o que foi pedido
+   (`body[data-imprimindo]`), para os dois não saírem juntos. */
+.comprovante-impressao,
+.promissoria-impressao {
   display: none;
 }
 
@@ -138,10 +140,11 @@
     size: 80mm auto;
     margin: 4mm;
   }
-  body > *:not(.comprovante-impressao) {
+  body > *:not(.comprovante-impressao):not(.promissoria-impressao) {
     display: none !important;
   }
-  .comprovante-impressao {
+  body[data-imprimindo="comprovante"] .comprovante-impressao,
+  body[data-imprimindo="promissoria"] .promissoria-impressao {
     display: block;
     width: 72mm;
     font-family: ui-monospace, "Courier New", monospace;
@@ -150,7 +153,16 @@
     color: #000;
     background: #fff;
   }
-  .comprovante-impressao hr {
+  .promissoria-impressao {
+    width: 72mm;
+    font-family: ui-monospace, "Courier New", monospace;
+    font-size: 11px;
+    line-height: 1.4;
+    color: #000;
+    background: #fff;
+  }
+  .comprovante-impressao hr,
+  .promissoria-impressao hr {
     border: 0;
     border-top: 1px dashed #000;
     margin: 4px 0;

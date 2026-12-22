@@ -130,8 +130,13 @@ export function NfceDaVenda({ venda, politica, documentoDoCliente }: { venda: st
 
   const [motivo, setMotivo] = useState(MOTIVO_SUGERIDO);
   const [erroDoMotivo, setErroDoMotivo] = useState<string | null>(null);
-  // O emissor não respondeu a tempo: só então se oferece a contingência (a SEFAZ pode estar fora do ar).
-  const semResposta = !emissao.isPending && emissao.error !== null && (emissao.error as { codigo?: string }).codigo === "sem_resposta";
+  // Falha sem desfecho (o emissor não respondeu): pergunta se emite em contingência. Rejeição por dados não é caso:
+  // a contingência não conserta cadastro. Sem conexão com o servidor a contingência também não existe (ela é feita por ele).
+  const codigoDoErro = (emissao.error as { codigo?: string } | null)?.codigo;
+  const [deixouPendente, setDeixouPendente] = useState(false);
+  const [dispensada, setDispensada] = useState(false);
+  const podeContingencia = !emissao.isPending && !deixouPendente && (codigoDoErro === "sem_resposta" || codigoDoErro === "emissor_indisponivel");
+  const semConexao = !emissao.isPending && codigoDoErro === "sem_conexao";
 
   const emitirEmContingencia = () => {
     const tamanho = motivo.trim().length;
@@ -186,11 +191,12 @@ export function NfceDaVenda({ venda, politica, documentoDoCliente }: { venda: st
           Emitindo a NFC-e… pode levar alguns segundos. Se a internet cair, a venda continua salva e a nota não duplica.
         </p>
       )}
-      {semResposta && (
-        <div className="flex flex-col gap-2 rounded-md border border-amber-500 bg-amber-50 p-3 text-sm text-amber-900">
-          <p className="font-medium">O emissor não respondeu. A SEFAZ pode estar fora do ar.</p>
+      {podeContingencia && (
+        <div role="alertdialog" aria-label="Emitir em contingência?" className="flex flex-col gap-2 rounded-md border border-amber-500 bg-amber-50 p-3 text-sm text-amber-900">
+          <p className="font-medium">Não foi possível emitir a NFC-e agora. Deseja emitir em contingência?</p>
           <p>
-            Tente de novo ou emita em contingência: a nota sai agora, com o DANFE para o cliente, e é transmitida à SEFAZ depois.
+            A SEFAZ pode estar fora do ar. Em contingência a nota sai já, com o DANFE para o cliente, e é transmitida à SEFAZ depois (até o fim do
+            próximo dia útil).
           </p>
           <Label htmlFor={idMotivo}>Motivo da contingência</Label>
           <Textarea id={idMotivo} value={motivo} onChange={(e) => setMotivo(e.target.value)} rows={2} />
@@ -199,12 +205,36 @@ export function NfceDaVenda({ venda, politica, documentoDoCliente }: { venda: st
               {erroDoMotivo}
             </p>
           )}
-          <Button type="button" variant="outline" className="self-start" onClick={emitirEmContingencia}>
-            Emitir em contingência
-          </Button>
+          <div className="flex gap-2">
+            <Button type="button" variant="outline" onClick={emitirEmContingencia}>
+              Sim, emitir em contingência
+            </Button>
+            <Button type="button" variant="ghost" onClick={() => setDeixouPendente(true)}>
+              Não, deixar pendente
+            </Button>
+          </div>
         </div>
       )}
-      {!emitindo && !jaTemNota && (
+      {deixouPendente && (
+        <p role="status" className="rounded-md border p-3 text-sm">
+          A NFC-e ficou pendente. A venda está salva: emita depois pela lista de NFC-e com pendência (<Tecla id="pendenciasFiscais" />).
+        </p>
+      )}
+      {semConexao && (
+        <p role="status" className="rounded-md border border-amber-500 bg-amber-50 p-3 text-sm text-amber-900">
+          Sem conexão com o servidor: a contingência também depende dele. A NFC-e fica pendente e sai quando a internet voltar, pela lista de NFC-e
+          com pendência (<Tecla id="pendenciasFiscais" />).
+        </p>
+      )}
+      {!emitindo && !jaTemNota && dispensada && (
+        <p className="flex items-center justify-between rounded-md border p-3 text-sm">
+          NFC-e não emitida nesta venda.
+          <Button type="button" variant="ghost" size="sm" onClick={() => setDispensada(false)}>
+            Emitir mesmo assim
+          </Button>
+        </p>
+      )}
+      {!emitindo && !jaTemNota && !dispensada && !podeContingencia && !deixouPendente && (
         <form onSubmit={enviar} className="flex flex-col gap-3" noValidate>
           <div className="grid grid-cols-2 gap-3">
             <div className="flex flex-col gap-1.5">
@@ -226,9 +256,17 @@ export function NfceDaVenda({ venda, politica, documentoDoCliente }: { venda: st
               )}
             </div>
           </div>
-          <Button type="submit" variant="outline" className="self-start">
-            {nota?.situacao === "rejeitada" || emissao.error ? "Tentar emitir de novo" : "Emitir NFC-e"} <Tecla id="emitirNfce" />
-          </Button>
+          <p className="text-sm">{politica === "nfc_perguntar" && !nota && !emissao.error ? "Emitir a NFC-e desta venda?" : ""}</p>
+          <div className="flex gap-2">
+            <Button type="submit" variant="outline">
+              {nota?.situacao === "rejeitada" || emissao.error ? "Tentar emitir de novo" : "Emitir NFC-e"} <Tecla id="emitirNfce" />
+            </Button>
+            {politica === "nfc_perguntar" && !nota && !emissao.error && (
+              <Button type="button" variant="ghost" onClick={() => setDispensada(true)}>
+                Não emitir
+              </Button>
+            )}
+          </div>
         </form>
       )}
     </section>

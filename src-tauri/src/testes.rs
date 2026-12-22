@@ -1539,6 +1539,13 @@ fn identifica_o_cliente_buscando_no_servidor_ou_cadastrando_na_fila() {
         assert_eq!(erro(venda::registrar(&banco, &operador, &Alcada::default(), &venda_de(4, 12, None))), "cliente_obrigatorio");
         let a_prazo = venda::registrar(&banco, &operador, &Alcada::default(), &venda_de(4, 12, Some(ClienteDeEntrada::Novo { operacao_id: ana.operacao_id.clone() }))).unwrap();
         assert!(a_prazo.pagamentos[0].a_prazo);
+        // A nota promissória precisa de cada parcela com o vencimento: somam o valor do pagamento.
+        let detalhe = &a_prazo.pagamentos[0].parcelas_detalhe;
+        assert_eq!(detalhe.len() as i64, a_prazo.pagamentos[0].parcelas);
+        assert_eq!(detalhe.iter().map(|p| p.numero).collect::<Vec<_>>(), (1..=detalhe.len() as i64).collect::<Vec<_>>());
+        let soma: f64 = detalhe.iter().map(|p| p.valor.parse::<f64>().unwrap()).sum();
+        assert!((soma - a_prazo.pagamentos[0].valor.parse::<f64>().unwrap()).abs() < 0.005);
+        assert!(detalhe.windows(2).all(|par| par[0].vencimento < par[1].vencimento));
 
         // O servidor recebe o cadastro antes da venda que depende dele.
         fila::enviar(&banco, &mut dispositivo).await.unwrap();

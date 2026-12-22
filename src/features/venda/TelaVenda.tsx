@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Loader2, Printer, Search, Trash2 } from "lucide-react";
+import { Loader2, Search, Trash2 } from "lucide-react";
 import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { toast } from "sonner";
 
@@ -53,7 +53,8 @@ import {
 } from "./calculos";
 import { analisarBusca } from "./busca";
 import { ClienteDaVendaCampo } from "./ClienteDaVenda";
-import { Comprovante, type ReciboDaVenda } from "./Comprovante";
+import { type ReciboDaVenda } from "./Comprovante";
+import { ImpressoesDaVenda } from "./ImpressoesDaVenda";
 import { consultaDasFormas, consultaDosVendedores } from "./consultas";
 import { PagamentoDaVenda } from "./PagamentoDaVenda";
 
@@ -206,16 +207,6 @@ export function TelaVenda() {
       void queryClient.invalidateQueries(consultaDasVendasDoCaixa);
     },
   });
-
-  // Comprovante: depois da venda, imprime sozinho ou espera o clique, conforme a configuração do PDV.
-  const imprimir = () => window.print();
-  const impressao = abertura?.comprovante ?? "DESATIVADO";
-  useEffect(() => {
-    if (recibo && impressao === "AUTOMATICA") {
-      const espera = window.setTimeout(imprimir, 150); // deixa o comprovante entrar na página
-      return () => window.clearTimeout(espera);
-    }
-  }, [recibo, impressao]);
 
   const adicionar = (produto: ProdutoDoCatalogo, quantidade = "1", digitado = termo) => {
     setLinhas((atuais) =>
@@ -405,15 +396,6 @@ export function TelaVenda() {
     },
     { ativo: !ocupado },
   );
-  useAtalho(
-    "imprimir",
-    () => {
-      if (impressao === "DESATIVADO") return false;
-      imprimir();
-    },
-    { ativo: recibo !== null, emDialogo: true },
-  );
-
   // O leitor de código de barras "digita" o código: se o foco estiver fora de um campo, a primeira tecla leva o foco à
   // busca (e ainda é digitada lá).
   useEffect(() => {
@@ -887,17 +869,19 @@ export function TelaVenda() {
               documentoDoCliente={recibo.clienteDocumento}
             />
           )}
+          {recibo && (
+            <ImpressoesDaVenda
+              key={recibo.operacao_id}
+              recibo={recibo}
+              comprovante={abertura?.comprovante ?? "DESATIVADO"}
+              promissoria={abertura?.nota_promissoria ?? "DESATIVADO"}
+            />
+          )}
           <DialogFooter>
-            {impressao !== "DESATIVADO" && (
-              <Button variant="outline" onClick={imprimir}>
-                <Printer aria-hidden /> {impressao === "AUTOMATICA" ? "Imprimir de novo" : "Imprimir comprovante"}
-              </Button>
-            )}
             <Button autoFocus onClick={fecharRecibo}>
               Nova venda
             </Button>
           </DialogFooter>
-          {recibo && impressao !== "DESATIVADO" && <Comprovante recibo={recibo} />}
         </DialogContent>
       </Dialog>
     </main>

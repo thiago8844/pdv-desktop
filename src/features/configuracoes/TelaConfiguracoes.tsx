@@ -138,17 +138,17 @@ const MODOS_BUSCA = [
   { valor: "pesquisa", rotulo: "Pesquisa detalhada" },
 ];
 const COMPROVANTES = [
-  { valor: "DESATIVADO", rotulo: "Desativado" },
-  { valor: "CLIQUE", rotulo: "Imprimir ao clicar" },
+  { valor: "DESATIVADO", rotulo: "Não imprimir" },
+  { valor: "CLIQUE", rotulo: "Perguntar se quer imprimir" },
   { valor: "AUTOMATICA", rotulo: "Imprimir automaticamente" },
 ];
 const NOTAS = [
   { valor: "DESATIVADO", rotulo: "Desativada" },
-  { valor: "CLIQUE", rotulo: "Imprimir ao clicar" },
+  { valor: "CLIQUE", rotulo: "Permitir (perguntar nas vendas a prazo)" },
 ];
 const POLITICAS_NFCE = [
-  { valor: "nfc_nao", rotulo: "Não emitir pelo PDV" },
-  { valor: "nfc_perguntar", rotulo: "Perguntar antes de emitir" },
+  { valor: "nfc_nao", rotulo: "Não emitir" },
+  { valor: "nfc_perguntar", rotulo: "Perguntar se quer emitir" },
   { valor: "nfc_automatica", rotulo: "Emitir automaticamente" },
 ];
 
@@ -362,9 +362,9 @@ export function TelaConfiguracoes() {
         </Secao>
 
         <Secao titulo="Impressão e fiscal">
-          <Escolha control={control} name="comprovante" rotulo="Comprovante de venda" escolhas={COMPROVANTES} />
+          <Escolha control={control} name="comprovante" rotulo="Comprovante da venda" escolhas={COMPROVANTES} />
           <Escolha control={control} name="nota_promissoria" rotulo="Nota promissória" escolhas={NOTAS} />
-          <Escolha control={control} name="nfce" rotulo="NFC-e na venda" escolhas={POLITICAS_NFCE} />
+          <Escolha control={control} name="nfce" rotulo="NFC-e depois da venda" escolhas={POLITICAS_NFCE} />
         </Secao>
 
         <Secao titulo="NFC-e da empresa" descricao="Guardada no servidor e usada por todos os caixas. Só aparece com conexão.">

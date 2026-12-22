@@ -44,6 +44,8 @@ pub struct Abertura {
     pub permitir_desconto: bool,
     /// Quando imprimir o comprovante da venda.
     pub comprovante: configuracao::Comprovante,
+    /// Nota promissória das vendas a prazo: desativada ou pedida no diálogo da venda.
+    pub nota_promissoria: configuracao::NotaPromissoria,
     /// Quando emitir a NFC-e da venda: nunca, perguntando ou sempre.
     pub nfce: configuracao::PoliticaNfce,
 }
@@ -66,6 +68,7 @@ pub fn opcoes_de_abertura(banco: &Banco) -> Resultado<Abertura> {
         exigir_justificativa_diferenca: operacao.exigir_justificativa_diferenca,
         permitir_desconto: operacao.permitir_desconto,
         comprovante: configuracao.comprovante,
+        nota_promissoria: configuracao.nota_promissoria,
         nfce: configuracao.nfce,
     })
 }

@@ -112,6 +112,7 @@ export type Abertura = {
   /** O PDV permite desconto (o operador ainda precisa da permissão dele). */
   permitir_desconto: boolean;
   comprovante: Comprovante;
+  nota_promissoria: NotaPromissoria;
   nfce: PoliticaNfce;
 };
 
@@ -192,7 +193,14 @@ export type ItemDoComprovante = {
   desconto: string;
   subtotal: string;
 };
-export type PagamentoRegistrado = { forma: string; valor: string; parcelas: number; a_prazo: boolean };
+export type ParcelaRegistrada = { numero: number; valor: string; /** AAAA-MM-DD */ vencimento: string };
+export type PagamentoRegistrado = {
+  forma: string;
+  valor: string;
+  parcelas: number;
+  a_prazo: boolean;
+  parcelas_detalhe: ParcelaRegistrada[];
+};
 export type VendaRegistrada = {
   operacao_id: string;
   numero_local: number;

@@ -103,6 +103,16 @@ pub struct PagamentoRegistrado {
     pub parcelas: i64,
     /// `true` quando as parcelas ficam em aberto para receber depois.
     pub a_prazo: bool,
+    /// Vencimento e valor de cada parcela: a nota promissória precisa deles.
+    pub parcelas_detalhe: Vec<ParcelaRegistrada>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ParcelaRegistrada {
+    pub numero: i64,
+    pub valor: String,
+    /// `AAAA-MM-DD`
+    pub vencimento: String,
 }
 
 /// Uma linha do comprovante: o que foi vendido, com os valores já refeitos.
@@ -484,6 +494,7 @@ struct Cobranca {
     /// Parte já recebida: tudo nas formas à vista, nada nas parcelas em aberto.
     recebido: i64,
     dinheiro: bool,
+    detalhe: Vec<ParcelaRegistrada>,
 }
 
 impl Cobranca {
@@ -515,6 +526,7 @@ fn cobrar(formas: &[Forma], pagamento: &PagamentoDeEntrada, hoje: NaiveDate) -> 
     let a_vista = quantidade == 1;
     let primeira = if a_vista { hoje } else { hoje.checked_add_months(Months::new(1)).unwrap_or(hoje) };
     let mut parcelas = Vec::new();
+    let mut detalhe = Vec::new();
     for indice in 0..quantidade {
         let mut valor = total / quantidade;
         if indice == quantidade - 1 {
@@ -537,6 +549,7 @@ fn cobrar(formas: &[Forma], pagamento: &PagamentoDeEntrada, hoje: NaiveDate) -> 
             parcela["valor_pago"] = Value::Null;
             parcela["data_pagamento"] = Value::Null;
         }
+        detalhe.push(ParcelaRegistrada { numero: indice + 1, valor: reais(valor), vencimento: vencimento.format("%Y-%m-%d").to_string() });
         parcelas.push(parcela);
     }
 
@@ -556,6 +569,7 @@ fn cobrar(formas: &[Forma], pagamento: &PagamentoDeEntrada, hoje: NaiveDate) -> 
         total,
         recebido: if a_vista { total } else { 0 },
         dinheiro: forma.tipo == "DINHEIRO",
+        detalhe,
     })
 }
 
@@ -769,6 +783,7 @@ pub fn registrar(banco: &Banco, operador: &Pessoa, alcada: &Alcada, entrada: &En
                 valor: reais(c.total),
                 parcelas: c.parcelas,
                 a_prazo: c.a_prazo(),
+                parcelas_detalhe: c.detalhe.clone(),
             })
             .collect(),
         entregue: entregue.map(reais),

@@ -133,17 +133,37 @@ describe("NfceDaVenda", () => {
       .mockResolvedValueOnce(nota({ situacao: "contingencia", mensagem: "Emitida em contingência." }));
     montar("nfc_perguntar");
     fireEvent.click(await screen.findByRole("button", { name: /Emitir NFC-e/ }));
-    expect(await screen.findByText("O emissor não respondeu. A SEFAZ pode estar fora do ar.")).toBeTruthy();
+    expect(await screen.findByText("Não foi possível emitir a NFC-e agora. Deseja emitir em contingência?")).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText("Motivo da contingência"), { target: { value: "curto" } });
-    fireEvent.click(screen.getByRole("button", { name: "Emitir em contingência" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sim, emitir em contingência" }));
     expect(await screen.findByText("Descreva o motivo com 15 a 255 caracteres.")).toBeTruthy();
     expect(comandos.emitir).toHaveBeenCalledTimes(1);
 
     fireEvent.change(screen.getByLabelText("Motivo da contingência"), { target: { value: "SEFAZ fora do ar desde as 10h" } });
-    fireEvent.click(screen.getByRole("button", { name: "Emitir em contingência" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sim, emitir em contingência" }));
     expect(await screen.findByText("NFC-e 500, série 1 emitida em contingência.")).toBeTruthy();
     expect(comandos.emitir).toHaveBeenLastCalledWith("V1", null, null, "SEFAZ fora do ar desde as 10h");
+  });
+
+  it("não quis contingência: a nota fica pendente e o aviso aponta a lista de pendências", async () => {
+    comandos.nota.mockResolvedValue(null);
+    comandos.emitir.mockRejectedValue({ codigo: "sem_resposta", mensagem: "O emissor não respondeu a tempo." });
+    montar("nfc_automatica");
+    fireEvent.click(await screen.findByRole("button", { name: "Não, deixar pendente" }));
+    expect(await screen.findByText(/A NFC-e ficou pendente/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sim, emitir em contingência" })).toBeNull();
+  });
+
+  it("perguntando: dá para não emitir e depois emitir mesmo assim", async () => {
+    comandos.nota.mockResolvedValue(null);
+    montar("nfc_perguntar");
+    expect(await screen.findByText("Emitir a NFC-e desta venda?")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Não emitir" }));
+    expect(await screen.findByText("NFC-e não emitida nesta venda.")).toBeTruthy();
+    expect(comandos.emitir).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Emitir mesmo assim" }));
+    expect(await screen.findByRole("button", { name: /Emitir NFC-e/ })).toBeTruthy();
   });
 
   it("falha de rede comum não oferece contingência", async () => {
@@ -151,8 +171,8 @@ describe("NfceDaVenda", () => {
     comandos.emitir.mockRejectedValue({ codigo: "sem_conexao", mensagem: "Sem resposta do servidor." });
     montar("nfc_perguntar");
     fireEvent.click(await screen.findByRole("button", { name: /Emitir NFC-e/ }));
-    await screen.findByText(/Sem resposta do servidor/);
-    expect(screen.queryByRole("button", { name: "Emitir em contingência" })).toBeNull();
+    await screen.findByText(/a contingência também depende dele/);
+    expect(screen.queryByRole("button", { name: "Sim, emitir em contingência" })).toBeNull();
   });
 
   it("imprime o DANFE da nota autorizada e avisa quando não dá", async () => {
