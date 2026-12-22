@@ -8,12 +8,15 @@ import { consultaDoCaixa, consultaDaFila } from "@/features/caixa/consultas";
 import { consultaDoCatalogo } from "@/features/catalogo/consultas";
 import { consultaDaSessao } from "@/features/login/consultas";
 import { consultaDoTerminal } from "@/features/terminal/consultas";
+import { TelaVenda } from "@/features/venda/TelaVenda";
 import { sair, sincronizarCatalogo, sincronizarFila } from "@/lib/comandos";
+
+const plural = (quantidade: number, singular: string, mais: string) => `${quantidade} ${quantidade === 1 ? singular : mais}`;
 
 // Intervalo entre as atualizações do catálogo enquanto o PDV está aberto.
 const INTERVALO_DO_CATALOGO_MS = 2 * 60_000;
 
-// Moldura do PDV: as funcionalidades entram em <main>.
+// Moldura do PDV: cabeçalho com a situação do caixa e, abaixo, a venda.
 export function TelaPdv() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -75,7 +78,7 @@ export function TelaPdv() {
           {catalogo && (
             <p className="text-xs text-muted-foreground" role="status">
               {catalogo.baixado
-                ? `Catálogo: ${catalogo.produtos} produtos, ${catalogo.formas_pagamento} formas de pagamento, ${catalogo.vendedores} vendedores`
+                ? `Catálogo: ${plural(catalogo.produtos, "produto", "produtos")}, ${plural(catalogo.formas_pagamento, "forma de pagamento", "formas de pagamento")}, ${plural(catalogo.vendedores, "vendedor", "vendedores")}`
                 : "Catálogo ainda não baixado: a venda espera a conexão"}
             </p>
           )}
@@ -94,9 +97,7 @@ export function TelaPdv() {
           </Button>
         </div>
       </header>
-      <main className="flex flex-1 items-center justify-center bg-muted p-6">
-        <p className="text-2xl font-semibold">Você entrou no PDV</p>
-      </main>
+      <TelaVenda />
     </div>
   );
 }

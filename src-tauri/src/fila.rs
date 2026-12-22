@@ -25,35 +25,54 @@ pub struct Resumo {
 
 /// Grava uma operação na fila com o próximo número de sequência e devolve o seu id.
 pub fn enfileirar(banco: &Banco, tipo: &str, operador_id: u64, dados: Value) -> Resultado<String> {
+    Ok(enfileirar_no_caixa(banco, tipo, operador_id, dados, None, None)?.0)
+}
+
+/// Como `enfileirar`, para operações de um caixa: `caixa` é o id da operação `caixa.abrir` (e a operação passa a
+/// depender dela) e `catalogo_cursor` é a versão do catálogo usada. Devolve o id e a sequência da operação.
+pub fn enfileirar_no_caixa(
+    banco: &Banco,
+    tipo: &str,
+    operador_id: u64,
+    dados: Value,
+    caixa: Option<&str>,
+    catalogo_cursor: Option<&str>,
+) -> Resultado<(String, i64)> {
     let id = ulid::Ulid::new().to_string();
     let ocorrido_em = chrono::Local::now()
         .format("%Y-%m-%dT%H:%M:%S%:z")
         .to_string();
 
-    banco.com(|conexao| {
+    let sequencia = banco.com(|conexao| {
         let sequencia: i64 = conexao.query_row(
             "SELECT COALESCE(MAX(sequencia), 0) + 1 FROM fila",
             [],
             |linha| linha.get(0),
         )?;
-        let operacao = json!({
+        let mut operacao = json!({
             "id": id,
             "tipo": tipo,
             "versao": 1,
             "sequencia": sequencia,
             "operador_id": operador_id,
             "ocorrido_em": ocorrido_em,
-            "depende_de": [],
+            "depende_de": caixa.into_iter().collect::<Vec<_>>(),
             "dados": dados,
         });
+        if let Some(caixa) = caixa {
+            operacao["caixa"] = json!(caixa);
+        }
+        if let Some(cursor) = catalogo_cursor {
+            operacao["catalogo_cursor"] = json!(cursor);
+        }
         conexao.execute(
             "INSERT INTO fila (sequencia, id, operacao, situacao) VALUES (?1, ?2, ?3, 'pendente')",
             (sequencia, &id, operacao.to_string()),
         )?;
-        Ok(())
+        Ok(sequencia)
     })?;
 
-    Ok(id)
+    Ok((id, sequencia))
 }
 
 pub fn resumo(banco: &Banco) -> Resultado<Resumo> {

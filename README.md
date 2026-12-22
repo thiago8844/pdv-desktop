@@ -19,7 +19,7 @@ cd src-tauri && cargo test      # testes do núcleo
 | `src/lib/comandos.ts` | chamadas ao núcleo Rust |
 | `src-tauri/src` | regras, banco local (SQLite), cofre e API |
 
-Telas: liberação do computador, login (usuário e senha), abertura do caixa (`src/features/caixa`), PDV (`src/features/pdv`) e configurações (`src/features/configuracoes`, só gerente).
+Telas: liberação do computador, login (usuário e senha), abertura do caixa (`src/features/caixa`), PDV (`src/features/pdv`), venda em dinheiro (`src/features/venda`) e configurações (`src/features/configuracoes`, só gerente).
 
 Caixa: um por computador (`src-tauri/src/caixa.rs`). Quem entra depois continua o caixa aberto. A abertura passa pela fila de envio (`src-tauri/src/fila.rs`): fica gravada no banco e sai para `POST /operacoes/lote` em ordem. A sessão do operador fica só na memória do núcleo.
 
@@ -27,3 +27,5 @@ Configurações do PDV: ficam só neste computador (`src-tauri/src/configuracao.
 
 A interface não fala com a API nem com o banco: chama comandos do Rust.
 Em desenvolvimento a chave de liberação pode apontar para um endereço `http`; no build final só `https`.
+
+Catálogo: baixado de `GET /catalogo` para o banco local (`src-tauri/src/catalogo.rs`), com o cursor gravado na mesma transação. Venda: `src-tauri/src/venda.rs` busca no catálogo local, refaz as contas em inteiros (preço em 1/100.000, quantidade em milésimos, total em centavos) e grava `venda.registrar` na fila; a tela só mostra o total.

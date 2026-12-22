@@ -149,9 +149,9 @@ impl Servidor {
                 None => (
                     200,
                     json!({"cursor": "1-2", "tem_mais": true, "itens": [
-                        {"tipo": "produto", "id": 12, "removido": false, "dados": {"nome": "Jogo de copos", "preco": "45.90000"}},
+                        {"tipo": "produto", "id": 12, "removido": false, "dados": {"nome": "Jogo de copos", "codigo": "1001", "codigo_barras": "7896603440960", "estoque_inteiro": true, "preco": "45.90000"}},
                         {"tipo": "produto", "id": 31, "removido": false, "dados": {"nome": "Vaso"}},
-                        {"tipo": "forma_pagamento", "id": 3, "removido": false, "dados": {"nome": "Dinheiro"}}
+                        {"tipo": "forma_pagamento", "id": 3, "removido": false, "dados": {"nome": "Dinheiro", "tipo": "DINHEIRO", "somente_avista": true, "parcelamentos": [{"id": 8, "grupo": "Padrão", "numero_parcelas": 1, "taxa": "0.00", "acrescimo": "0.00", "prazo_recebimento": 0}]}}
                     ]}),
                 ),
                 Some(_) if self.expirar_cursor => {
@@ -619,5 +619,87 @@ fn baixa_o_catalogo_por_paginas_e_recomeca_quando_o_cursor_expira() {
             (refeito.produtos, refeito.formas_pagamento, refeito.vendedores),
             (1, 1, 1)
         );
+    });
+}
+
+#[test]
+fn vende_em_dinheiro_refazendo_as_contas_e_enfileirando_no_formato_do_servidor() {
+    use crate::{
+        caixa, catalogo, fila,
+        sessao::entrar,
+        venda::{self, EntradaDeVenda, ItemDeEntrada},
+    };
+
+    let url = subir(Arc::new(Mutex::new(Servidor::default())));
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+
+    let item = |id, quantidade: &str| ItemDeEntrada { id, quantidade: quantidade.into(), valor_unitario: None };
+    let entrada = |itens, entregue: &str| EntradaDeVenda { itens, valor_entregue: entregue.into() };
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true).await.unwrap();
+        let mut dispositivo = Dispositivo { cofre: &cofre, token: &mut token };
+        atualizar(&banco, &mut dispositivo).await.unwrap();
+        let maria = entrar(&banco, &mut dispositivo, "maria@loja.com", "certa").await.unwrap();
+        let operador = maria.operador.operador.clone();
+
+        // A busca acha por código de barras, por código e por parte do nome (sem diferenciar maiúsculas).
+        catalogo::sincronizar(&banco, &mut dispositivo).await.unwrap();
+        for termo in ["7896603440960", "1001", "COPOS", " copo "] {
+            let achados = venda::buscar(&banco, termo).unwrap();
+            assert_eq!(achados.len(), 1, "{termo}");
+            assert_eq!(achados[0].id, 12);
+        }
+        assert!(venda::buscar(&banco, "%").unwrap().is_empty());
+        assert!(venda::buscar(&banco, "  ").unwrap().is_empty());
+
+        let erro = |resultado: Resultado<venda::VendaRegistrada>| resultado.err().unwrap().codigo;
+        assert_eq!(erro(venda::registrar(&banco, &operador, &entrada(vec![item(12, "1")], "50"))), "caixa_fechado");
+
+        caixa::abrir(&banco, &operador, "50", None).unwrap();
+        assert_eq!(erro(venda::registrar(&banco, &operador, &entrada(vec![], "50"))), "carrinho_vazio");
+        assert_eq!(erro(venda::registrar(&banco, &operador, &entrada(vec![item(99, "1")], "50"))), "produto_inexistente");
+        assert_eq!(erro(venda::registrar(&banco, &operador, &entrada(vec![item(12, "1,5")], "100"))), "quantidade_fracionada");
+        assert_eq!(erro(venda::registrar(&banco, &operador, &entrada(vec![item(12, "0")], "100"))), "quantidade_invalida");
+        assert_eq!(erro(venda::registrar(&banco, &operador, &entrada(vec![item(12, "1"), item(12, "1")], "100"))), "item_repetido");
+        assert_eq!(erro(venda::registrar(&banco, &operador, &entrada(vec![item(12, "2")], "91,79"))), "valor_insuficiente");
+        assert_eq!(erro(venda::registrar(&banco, &operador, &entrada(vec![item(12, "2")], "abc"))), "valor_invalido");
+        let com_preco = ItemDeEntrada { id: 12, quantidade: "1".into(), valor_unitario: Some("1,00".into()) };
+        // O padrão permite alterar o preço, então um preço informado vale.
+        assert!(venda::registrar(&banco, &operador, &entrada(vec![com_preco], "1")).is_ok());
+        assert_eq!(fila::resumo(&banco).unwrap().pendentes, 2);
+
+        // Duas unidades a 45,90 = 91,80, pagas com 100: troco de 8,20.
+        let recibo = venda::registrar(&banco, &operador, &entrada(vec![item(12, "2")], "100")).unwrap();
+        assert_eq!((recibo.total.as_str(), recibo.entregue.as_str(), recibo.troco.as_str()), ("91.80", "100.00", "8.20"));
+        assert_eq!(recibo.numero_local, 3);
+
+        let operacao: Value = {
+            let texto: String = banco
+                .com(|c| c.query_row("SELECT operacao FROM fila WHERE id = ?1", [&recibo.operacao_id], |l| l.get(0)))
+                .unwrap();
+            serde_json::from_str(&texto).unwrap()
+        };
+        let caixa_id = caixa::atual(&banco).unwrap().unwrap().operacao_id;
+        assert_eq!(operacao["tipo"], "venda.registrar");
+        assert_eq!(operacao["caixa"], caixa_id.as_str());
+        assert_eq!(operacao["depende_de"], json!([caixa_id]));
+        assert_eq!(operacao["catalogo_cursor"], "2-9");
+        let dados = &operacao["dados"];
+        assert_eq!((dados["valor"].as_str(), dados["valor_bruto"].as_str(), dados["valor_entregue"].as_str()), (Some("91.80"), Some("91.80"), Some("100.00")));
+        assert_eq!(dados["itens"][0]["valor_unitario"], "45.90000");
+        assert_eq!(dados["itens"][0]["quantidade"], "2.000");
+        assert_eq!(dados["itens"][0]["subtotal"], "91.80");
+        let pagamento = &dados["pagamentos"][0];
+        assert_eq!((pagamento["forma_pagamento_id"].as_i64(), pagamento["parcelamento_id"].as_i64()), (Some(3), Some(8)));
+        assert_eq!(pagamento["valor_total"], "91.80");
+        assert_eq!(pagamento["parcelas"][0]["status"], "QUITADO");
+        assert_eq!(pagamento["parcelas"][0]["valor_pago"], "91.80");
+
+        // Abertura, a venda com preço informado e esta: tudo sai em ordem e sem pendência.
+        assert_eq!(fila::resumo(&banco).unwrap().pendentes, 3);
+        fila::enviar(&banco, &mut dispositivo).await.unwrap();
+        assert_eq!(fila::resumo(&banco).unwrap().pendentes, 0);
     });
 }

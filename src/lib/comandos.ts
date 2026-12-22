@@ -120,6 +120,24 @@ export type SituacaoDoCatalogo = {
 export const sincronizarCatalogo = () => invoke<SituacaoDoCatalogo>("sincronizar_catalogo");
 export const estadoDoCatalogo = () => invoke<SituacaoDoCatalogo>("estado_do_catalogo");
 
+export type ProdutoDoCatalogo = {
+  id: number;
+  nome: string;
+  codigo: string | null;
+  codigo_barras: string | null;
+  unidade: string | null;
+  estoque_inteiro: boolean;
+  /** Texto decimal com até 5 casas; `null` quando o produto não tem preço. */
+  preco: string | null;
+};
+
+export type ItemDaVenda = { id: number; quantidade: string; valor_unitario: string | null };
+export type VendaRegistrada = { operacao_id: string; numero_local: number; total: string; entregue: string; troco: string };
+
+export const buscarProdutos = (termo: string) => invoke<ProdutoDoCatalogo[]>("buscar_produtos", { termo });
+export const registrarVenda = (itens: ItemDaVenda[], valorEntregue: string) =>
+  invoke<VendaRegistrada>("registrar_venda", { entrada: { itens, valor_entregue: valorEntregue } });
+
 export const desvincularTerminal = () => invoke<void>("desvincular_terminal");
 export const listarOperadores = () => invoke<Operador[]>("listar_operadores");
 export const entrar = (email: string, senha: string) => invoke<OperadorLogado>("entrar", { email, senha });

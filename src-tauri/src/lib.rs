@@ -10,6 +10,7 @@ mod configuracao;
 mod erro;
 mod fila;
 mod sessao;
+mod venda;
 #[cfg(test)]
 mod testes;
 
@@ -56,6 +57,8 @@ pub fn run() {
             comandos::estado_da_fila,
             comandos::sincronizar_catalogo,
             comandos::estado_do_catalogo,
+            comandos::buscar_produtos,
+            comandos::registrar_venda,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o PDV");

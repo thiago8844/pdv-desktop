@@ -6,6 +6,7 @@ use tauri::{State, async_runtime::Mutex};
 
 use crate::caixa::{self, Abertura, CaixaAberto};
 use crate::catalogo::{self, Situacao};
+use crate::venda::{self, EntradaDeVenda, Produto, VendaRegistrada};
 use crate::fila::{self, Resumo};
 
 use crate::{
@@ -306,6 +307,37 @@ pub async fn sincronizar_catalogo(app: State<'_, Aplicacao>) -> Resultado<Situac
 #[tauri::command]
 pub fn estado_do_catalogo(app: State<'_, Aplicacao>) -> Resultado<Situacao> {
     catalogo::situacao(&app.banco)
+}
+
+#[tauri::command]
+pub async fn buscar_produtos(app: State<'_, Aplicacao>, termo: String) -> Resultado<Vec<Produto>> {
+    let memoria = app.memoria.lock().await;
+    sessao::exigir_logado(memoria.sessao.as_ref())?;
+    venda::buscar(&app.banco, &termo)
+}
+
+/// Grava a venda na fila e tenta enviá-la já. Sem conexão, ela segue no próximo envio.
+#[tauri::command]
+pub async fn registrar_venda(app: State<'_, Aplicacao>, entrada: EntradaDeVenda) -> Resultado<VendaRegistrada> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let operador = sessao::exigir_logado(memoria.sessao.as_ref())?.operador.operador.clone();
+        let registrada = venda::registrar(&banco, &operador, &entrada)?;
+        let Memoria { token, .. } = &mut *memoria;
+        let _ = fila::enviar(
+            &banco,
+            &mut Dispositivo {
+                cofre: &CofreDoSistema,
+                token,
+            },
+        )
+        .await;
+        Ok(registrada)
+    })
+    .await
 }
 
 /// O cofre do sistema bloqueia a thread, então a tarefa roda fora das threads do executor.
