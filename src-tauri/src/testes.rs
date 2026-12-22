@@ -1249,3 +1249,148 @@ fn sangria_suprimento_e_fechamento_fecham_o_saldo_da_gaveta() {
         assert_eq!(fila::resumo(&banco).unwrap().pendentes, 0);
     });
 }
+
+/// Roda o fluxo inteiro contra um ClickFinanças de verdade. Fora do `cargo test` comum: precisa de servidor e de
+/// um código de ativação novo a cada execução.
+///
+/// `PDV_URL=http://dev.localhost:8000 PDV_CODIGO=XXXX-XXXX PDV_EMAIL=... PDV_SENHA=... \
+///  cargo test --offline servidor_real -- --ignored --nocapture`
+#[test]
+#[ignore = "precisa de um servidor ClickFinanças e de um código de ativação"]
+fn servidor_real_vende_cancela_e_fecha_o_caixa() {
+    use crate::{
+        api::Pessoa,
+        caixa::{self, Movimento},
+        cancelamento, catalogo, cliente, fila,
+        sessao::entrar,
+        venda::{self, Alcada, ClienteDeEntrada, EntradaDeVenda, ItemDeEntrada, PagamentoDeEntrada},
+    };
+
+    let variavel = |nome: &str| std::env::var(nome).unwrap_or_else(|_| panic!("defina {nome}"));
+    let (url, codigo, email, senha) = (variavel("PDV_URL"), variavel("PDV_CODIGO"), variavel("PDV_EMAIL"), variavel("PDV_SENHA"));
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+
+    let despejar = |banco: &Banco, titulo: &str| {
+        println!("--- fila: {titulo}");
+        let linhas: Vec<(i64, String, String, Option<String>)> = banco
+            .com(|c| {
+                let mut q = c.prepare("SELECT sequencia, json_extract(operacao,'$.tipo'), situacao, resposta FROM fila ORDER BY sequencia")?;
+                let l = q.query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)))?;
+                l.collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap();
+        for (sequencia, tipo, situacao, resposta) in linhas {
+            let resposta: Value = resposta.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+            println!("#{sequencia} {tipo} [{situacao}] {}", resposta);
+        }
+    };
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, &codigo), "PC de teste (Claude)", true).await.unwrap();
+        let mut dispositivo = Dispositivo { cofre: &cofre, token: &mut token };
+        atualizar(&banco, &mut dispositivo).await.unwrap();
+        let sessao = entrar(&banco, &mut dispositivo, &email, &senha).await.unwrap();
+        let operador: Pessoa = sessao.operador.operador.clone();
+        let p = &sessao.operador.permissoes;
+        println!("operador {} | admin={} desconto={} desconto_max={}%", operador.nome, p.administrador, p.aplicar_desconto, sessao.operador.desconto_maximo_percentual);
+        let alcada = Alcada { aplicar_desconto: p.aplicar_desconto, desconto_maximo: sessao.operador.desconto_maximo_percentual.clone() };
+        let administrador = p.administrador;
+        let pode_cancelar = true;
+
+        let situacao = catalogo::sincronizar(&banco, &mut dispositivo).await.unwrap();
+        println!("catálogo: {situacao:?}");
+        println!("saldos: {:?}", catalogo::sincronizar_saldos(&banco, &mut dispositivo).await);
+        let formas = venda::formas(&banco).unwrap();
+        for f in &formas {
+            println!("forma {} {} [{}]: {}", f.id, f.nome, f.tipo, f.condicoes.iter().map(|c| format!("{}={}x ac{} tx{}", c.id, c.parcelas, c.acrescimo, c.taxa)).collect::<Vec<_>>().join(", "));
+        }
+        println!("vendedores: {:?}", venda::vendedores(&banco).unwrap().len());
+
+        // Produtos com preço para vender.
+        let dados: Vec<(i64, String)> = banco
+            .com(|c| {
+                let mut q = c.prepare("SELECT id, dados FROM catalogo WHERE tipo = 'produto' AND json_extract(dados,'$.preco') IS NOT NULL AND CAST(json_extract(dados,'$.preco') AS REAL) > 0 ORDER BY id LIMIT 4")?;
+                let l = q.query_map([], |l| Ok((l.get(0)?, l.get(1)?)))?;
+                l.collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap();
+        assert!(dados.len() >= 2, "o tenant precisa de ao menos 2 produtos com preço");
+        for (id, d) in &dados { println!("produto {id}: {d}"); }
+        let item = |id: i64| ItemDeEntrada { id, quantidade: "1".into(), valor_unitario: None, desconto: None };
+        let (a, b) = (dados[0].0, dados[1].0);
+
+        let dinheiro = formas.iter().find(|f| f.tipo.to_uppercase().contains("DINHEIRO")).expect("forma dinheiro");
+        let cond_dinheiro = dinheiro.condicoes.iter().find(|c| c.parcelas == 1).expect("à vista").id;
+        let cartao = formas.iter().find(|f| f.condicoes.iter().any(|c| c.parcelas > 1));
+        let entrada = |itens: Vec<ItemDeEntrada>, forma: i64, cond: i64, valor: String, entregue: Option<&str>, desconto: Option<&str>, cliente: Option<ClienteDeEntrada>| EntradaDeVenda {
+            itens, pagamentos: vec![PagamentoDeEntrada { forma_id: forma, condicao_id: cond, valor }],
+            valor_entregue: entregue.map(Into::into), desconto: desconto.map(Into::into), vendedor_id: None, observacao: Some("teste do PDV desktop".into()), cliente,
+        };
+
+        let aberto = caixa::abrir(&banco, &operador, "100", None).unwrap();
+        println!("caixa aberto localmente: {}", aberto.operacao_id);
+
+        // 1) dinheiro com troco
+        let t = venda::totais_dos_itens(&banco, &alcada, &[item(a)], None).unwrap();
+        let v1 = venda::registrar(&banco, &operador, &alcada, &entrada(vec![item(a)], dinheiro.id, cond_dinheiro, t.liquido.clone(), Some("500"), None, None)).unwrap();
+        println!("venda 1 total {} troco {:?}", v1.total, v1.troco);
+        // 2) dois itens com desconto de 10% (se o operador pode)
+        let desconto = if alcada.aplicar_desconto { Some("10%") } else { None };
+        let t = venda::totais_dos_itens(&banco, &alcada, &[item(a), item(b)], desconto).unwrap();
+        let v2 = venda::registrar(&banco, &operador, &alcada, &entrada(vec![item(a), item(b)], dinheiro.id, cond_dinheiro, t.liquido.clone(), Some("500"), desconto, None)).unwrap();
+        println!("venda 2 bruto {} desc {} total {}", t.bruto, t.descontos, v2.total);
+        // 3) parcelado com acréscimo/taxa
+        if let Some(f) = cartao {
+            let c = f.condicoes.iter().find(|c| c.parcelas > 1).unwrap();
+            let t = venda::totais_dos_itens(&banco, &alcada, &[item(b)], None).unwrap();
+            match venda::registrar(&banco, &operador, &alcada, &entrada(vec![item(b)], f.id, c.id, t.liquido.clone(), None, None, None)) {
+                Ok(v) => println!("venda 3 ({} {}x) total {}", f.nome, c.parcelas, v.total),
+                Err(e) => println!("venda 3 recusada localmente: {} {}", e.codigo, e.mensagem),
+            }
+        }
+        // 4) cliente novo cadastrado na fila
+        let novo = cliente::cadastrar(&banco, &operador, "Cliente Teste PDV Desktop", "529.982.247-25").unwrap();
+        let t = venda::totais_dos_itens(&banco, &alcada, &[item(a)], None).unwrap();
+        let v4 = venda::registrar(&banco, &operador, &alcada, &entrada(vec![item(a)], dinheiro.id, cond_dinheiro, t.liquido.clone(), Some("500"), None, Some(ClienteDeEntrada::Novo { operacao_id: novo.operacao_id.clone() }))).unwrap();
+        println!("venda 4 (cliente novo) total {}", v4.total);
+        // 5) cliente existente achado no servidor
+        let mut existente = None;
+        for termo in ["Ana", "Mar", "Joa", "Cli", "Con"] {
+            if let Ok(lista) = cliente::buscar(&banco, &mut dispositivo, &sessao, termo).await {
+                println!("busca '{termo}': {} cliente(s)", lista.len());
+                if let Some(c) = lista.into_iter().next() { existente = Some(c); break; }
+            }
+        }
+        if let Some(c) = existente {
+            let t = venda::totais_dos_itens(&banco, &alcada, &[item(b)], None).unwrap();
+            let v5 = venda::registrar(&banco, &operador, &alcada, &entrada(vec![item(b)], dinheiro.id, cond_dinheiro, t.liquido.clone(), Some("500"), None, Some(ClienteDeEntrada::Existente { id: c.id }))).unwrap();
+            println!("venda 5 (cliente {} #{}) total {}", c.nome, c.id, v5.total);
+        }
+        // 6) cancela a venda 1, sangria
+        cancelamento::cancelar(&banco, &operador, administrador, pode_cancelar, &v1.operacao_id, "Teste de cancelamento do PDV desktop").unwrap();
+        caixa::movimentar(&banco, &operador, administrador, Movimento::Sangria, "10", Some("teste")).unwrap();
+
+        despejar(&banco, "antes do envio");
+        let resumo = fila::enviar(&banco, &mut dispositivo).await;
+        println!("envio: {resumo:?}");
+        despejar(&banco, "depois do envio");
+        for _ in 0..2 {
+            if fila::resumo(&banco).unwrap().pendentes == 0 { break; }
+            let r = fila::enviar(&banco, &mut dispositivo).await;
+            println!("reenvio: {r:?}");
+        }
+        despejar(&banco, "depois do reenvio");
+
+        let resumo = caixa::resumo(&banco).unwrap().unwrap();
+        println!("resumo do caixa: {resumo:?}");
+        let fech = caixa::fechar(&banco, &operador, administrador, "100", Some("teste")).map(|f| (f.esperado, f.contado, f.diferenca));
+        println!("fechamento (contando 100): {fech:?}");
+        if fech.is_err() {
+            return;
+        }
+        let r = fila::enviar(&banco, &mut dispositivo).await;
+        println!("envio do fechamento: {r:?}");
+        despejar(&banco, "final");
+    });
+}
