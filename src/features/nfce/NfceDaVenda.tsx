@@ -6,12 +6,15 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { useAtalho } from "@/features/atalhos/contexto";
 import { Tecla } from "@/features/atalhos/Tecla";
 import { emitirNfce, mensagemDeErro, type NotaDaVenda, notaDaVenda, type PoliticaNfce } from "@/lib/comandos";
 
 import { BotaoDoDanfe } from "./BotaoDoDanfe";
 import { erroDoDocumento, erroDoEmail, mascararDocumento } from "./documento";
+
+const MOTIVO_SUGERIDO = "Emissor sem resposta no momento da venda (mais de 30 segundos).";
 
 const chaveDaConsulta = (venda: string) => ["nfce", venda] as const;
 
@@ -24,9 +27,9 @@ export const chaveEmBlocos = (chave: string) => chave.replace(/(\d{4})(?=\d)/g, 
 function usarEmissao(venda: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async ({ cpf, email }: { cpf: string | null; email: string | null }) => {
+    mutationFn: async ({ cpf, email, motivo = null }: { cpf: string | null; email: string | null; motivo?: string | null }) => {
       try {
-        const nota = await emitirNfce(venda, cpf, email);
+        const nota = await emitirNfce(venda, cpf, email, motivo);
         queryClient.setQueryData(chaveDaConsulta(venda), nota);
         if (nota.situacao === "rejeitada") toast.error(`NFC-e rejeitada: ${nota.mensagem ?? "veja o motivo na venda."}`);
         else if (nota.situacao === "contingencia") toast.warning(`NFC-e ${nota.numero} emitida em contingência.`);
@@ -116,6 +119,7 @@ function Resultado({ nota }: { nota: NotaDaVenda }) {
 export function NfceDaVenda({ venda, politica, documentoDoCliente }: { venda: string; politica: PoliticaNfce; documentoDoCliente: string | null }) {
   const idCpf = useId();
   const idEmail = useId();
+  const idMotivo = useId();
   const { data: nota } = useQuery({ queryKey: chaveDaConsulta(venda), queryFn: () => notaDaVenda(venda) });
   const [cpf, setCpf] = useState(() => mascararDocumento(documentoDoCliente ?? ""));
   const [email, setEmail] = useState("");
@@ -123,6 +127,21 @@ export function NfceDaVenda({ venda, politica, documentoDoCliente }: { venda: st
   const emissao = usarEmissao(venda);
   const emitindo = emissao.isPending || nota?.situacao === "emitindo";
   const jaTemNota = nota !== undefined && nota !== null && ["autorizada", "contingencia", "cancelada", "incerta"].includes(nota.situacao);
+
+  const [motivo, setMotivo] = useState(MOTIVO_SUGERIDO);
+  const [erroDoMotivo, setErroDoMotivo] = useState<string | null>(null);
+  // O emissor não respondeu a tempo: só então se oferece a contingência (a SEFAZ pode estar fora do ar).
+  const semResposta = !emissao.isPending && emissao.error !== null && (emissao.error as { codigo?: string }).codigo === "sem_resposta";
+
+  const emitirEmContingencia = () => {
+    const tamanho = motivo.trim().length;
+    if (tamanho < 15 || tamanho > 255) {
+      setErroDoMotivo("Descreva o motivo com 15 a 255 caracteres.");
+      return;
+    }
+    setErroDoMotivo(null);
+    emissao.mutate({ cpf: cpf.trim() === "" ? null : cpf, email: email.trim() === "" ? null : email.trim(), motivo: motivo.trim() });
+  };
 
   const emitir = (documento: string, enderecoDeEmail: string) => {
     const erroCpf = erroDoDocumento(documento);
@@ -166,6 +185,24 @@ export function NfceDaVenda({ venda, politica, documentoDoCliente }: { venda: st
           <Loader2 className="size-4 animate-spin" aria-hidden />
           Emitindo a NFC-e… pode levar alguns segundos. Se a internet cair, a venda continua salva e a nota não duplica.
         </p>
+      )}
+      {semResposta && (
+        <div className="flex flex-col gap-2 rounded-md border border-amber-500 bg-amber-50 p-3 text-sm text-amber-900">
+          <p className="font-medium">O emissor não respondeu. A SEFAZ pode estar fora do ar.</p>
+          <p>
+            Tente de novo ou emita em contingência: a nota sai agora, com o DANFE para o cliente, e é transmitida à SEFAZ depois.
+          </p>
+          <Label htmlFor={idMotivo}>Motivo da contingência</Label>
+          <Textarea id={idMotivo} value={motivo} onChange={(e) => setMotivo(e.target.value)} rows={2} />
+          {erroDoMotivo && (
+            <p role="alert" className="text-xs text-destructive">
+              {erroDoMotivo}
+            </p>
+          )}
+          <Button type="button" variant="outline" className="self-start" onClick={emitirEmContingencia}>
+            Emitir em contingência
+          </Button>
+        </div>
       )}
       {!emitindo && !jaTemNota && (
         <form onSubmit={enviar} className="flex flex-col gap-3" noValidate>

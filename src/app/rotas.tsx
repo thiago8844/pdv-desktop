@@ -7,7 +7,10 @@ import {
   redirect,
 } from "@tanstack/react-router";
 
+import { useQuery } from "@tanstack/react-query";
+
 import { queryClient } from "@/app/consultas";
+import { FaixaDeContingencia } from "@/features/nfce/CentralDeContingencia";
 import { TelaAtivacao } from "@/features/ativacao/TelaAtivacao";
 import { consultaDaSessao } from "@/features/login/consultas";
 import { TelaAbrirCaixa } from "@/features/caixa/TelaAbrirCaixa";
@@ -18,8 +21,19 @@ import { TelaPdv } from "@/features/pdv/TelaPdv";
 import { consultaDoTerminal } from "@/features/terminal/consultas";
 import { mensagemDeErro } from "@/lib/comandos";
 
+// Depois do login, a faixa de contingência aparece no topo de qualquer tela.
+function Raiz() {
+  const { data: sessao } = useQuery(consultaDaSessao);
+  return (
+    <>
+      {sessao && <FaixaDeContingencia />}
+      <Outlet />
+    </>
+  );
+}
+
 const raiz = createRootRoute({
-  component: Outlet,
+  component: Raiz,
   errorComponent: ({ error }) => (
     <main className="flex min-h-screen items-center justify-center p-6">
       <p role="alert" className="text-destructive">

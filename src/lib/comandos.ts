@@ -349,8 +349,9 @@ export type NotaDaVenda = {
   atualizado_em: string;
 };
 
-export const emitirNfce = (venda: string, cpf: string | null, email: string | null) =>
-  invoke<NotaDaVenda>("emitir_nfce", { venda, cpf, email });
+/** `motivoDaContingencia` (15 a 255 caracteres) pede a nota em contingência offline: só quando o emissor não responde. */
+export const emitirNfce = (venda: string, cpf: string | null, email: string | null, motivoDaContingencia: string | null = null) =>
+  invoke<NotaDaVenda>("emitir_nfce", { venda, cpf, email, motivoDaContingencia });
 export const notaDaVenda = (venda: string) => invoke<NotaDaVenda | null>("nota_da_venda", { venda });
 export const consultarNfce = (venda: string) => invoke<NotaDaVenda>("consultar_nfce", { venda });
 export const cancelarNfce = (venda: string, justificativa: string) =>
@@ -358,3 +359,29 @@ export const cancelarNfce = (venda: string, justificativa: string) =>
 
 /** Baixa o DANFE (se ainda não estiver no computador) e abre o PDF no leitor do sistema. Devolve o caminho do arquivo. */
 export const imprimirDanfe = (venda: string) => invoke<string>("imprimir_danfe", { venda });
+
+export type NotaEmContingencia = { id: number; numero: number | null; serie: number | null; valor: number | null; horas: number };
+
+/** NFC-e da empresa (de todos os computadores) esperando a SEFAZ. */
+export type SituacaoDaContingencia = {
+  quantidade: number;
+  horas_da_mais_antiga: number;
+  /** Perto do prazo da SEFAZ (20 horas ou mais de espera). */
+  urgente: boolean;
+  notas: NotaEmContingencia[];
+};
+
+export type ResultadoDaTransmissao = {
+  pendentes: number;
+  autorizadas: number;
+  rejeitadas: number;
+  aguardando: number;
+  mensagem: string;
+  situacao: SituacaoDaContingencia;
+};
+
+export type ResultadoDaConsulta = { ok: boolean; mensagem: string; status: string };
+
+export const situacaoDaContingencia = () => invoke<SituacaoDaContingencia>("situacao_da_contingencia");
+export const transmitirContingencia = () => invoke<ResultadoDaTransmissao>("transmitir_contingencia");
+export const consultarContingencia = (id: number) => invoke<ResultadoDaConsulta>("consultar_contingencia", { id });

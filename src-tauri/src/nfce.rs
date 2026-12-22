@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{
-    api::{Api, ConfiguracaoNfce, NotaEmitida, RecusaDaNfce, SituacaoDaNota},
+    api::{Api, ConfiguracaoNfce, NotaEmitida, RecusaDaNfce, ResultadoDaConsulta, ResultadoDaTransmissao, SituacaoDaContingencia, SituacaoDaNota},
     ativacao::{self, Dispositivo},
     banco::Banco,
     cliente, fila,
@@ -167,6 +167,7 @@ fn gravar(banco: &Banco, nota: &mut NotaLocal) -> Resultado<()> {
 /// Palavras de balcão para o que o servidor ou a rede devolvem. Sem tradução própria, vale a mensagem do servidor.
 fn mensagem_de_balcao(erro: &Erro) -> String {
     match erro.codigo.as_str() {
+        "sem_resposta" => "O emissor não respondeu a tempo. A venda está salva e a nota não será duplicada: tente de novo ou, se a SEFAZ estiver fora, emita em contingência.".into(),
         "sem_conexao" => "Sem resposta do servidor. A venda está salva e a nota não será duplicada: tente emitir de novo.".into(),
         "caixa_nao_sincronizado" => "O caixa ainda não foi enviado ao servidor. Aguarde a sincronização e emita de novo.".into(),
         "nfce_resultado_incerto" => "Não dá para saber se a NFC-e foi emitida. Chame o gerente: ele confere no emissor e libera em Configurações > PDV.".into(),
@@ -234,7 +235,14 @@ pub async fn emitir(
     venda: &str,
     cpf: Option<&str>,
     email: Option<&str>,
+    motivo_da_contingencia: Option<&str>,
 ) -> Resultado<NotaLocal> {
+    let motivo = motivo_da_contingencia.map(str::trim).filter(|texto| !texto.is_empty());
+    if let Some(motivo) = motivo {
+        if !(15..=255).contains(&motivo.chars().count()) {
+            return Err(Erro::novo("motivo_invalido", "Descreva o motivo da contingência com 15 a 255 caracteres."));
+        }
+    }
     let atual = da_venda(banco, venda)?;
     if let Some(nota) = atual.as_ref().filter(|nota| nota.situacao.tem_nota()) {
         return Ok(nota.clone());
@@ -258,7 +266,7 @@ pub async fn emitir(
     let resposta = dispositivo
         .chamar(banco, api, |token| {
             let (cpf, email) = (cpf.clone(), email.clone());
-            async move { api.emitir_nfce(&token, operador, venda, cpf.as_deref(), email.as_deref()).await }
+            async move { api.emitir_nfce(&token, operador, venda, cpf.as_deref(), email.as_deref(), motivo).await }
         })
         .await;
 
@@ -589,4 +597,62 @@ pub async fn danfe_em_disco(
     }
     gravar_no_disco(pasta, &destino, &bytes)?;
     Ok(destino)
+}
+
+/// Notas da empresa em contingência esperando a SEFAZ (todas as máquinas: a obrigação é da empresa).
+pub async fn situacao_da_contingencia(
+    banco: &Banco,
+    dispositivo: &mut Dispositivo<'_>,
+    sessao: &SessaoAberta,
+) -> Resultado<SituacaoDaContingencia> {
+    let api = &Api::nova(&ativacao::vinculo(banco)?.url)?;
+    let operador = sessao.token_do_operador();
+    dispositivo
+        .chamar(banco, api, |token| async move { api.contingencia(&token, operador).await })
+        .await
+}
+
+/// Manda transmitir todas as notas em contingência e atualiza as notas deste computador que já mudaram de situação.
+pub async fn transmitir_contingencia(
+    banco: &Banco,
+    dispositivo: &mut Dispositivo<'_>,
+    sessao: &SessaoAberta,
+) -> Resultado<ResultadoDaTransmissao> {
+    let api = &Api::nova(&ativacao::vinculo(banco)?.url)?;
+    let operador = sessao.token_do_operador();
+    let resultado = dispositivo
+        .chamar(banco, api, |token| async move { api.transmitir_contingencia(&token, operador).await })
+        .await?;
+    atualizar_notas_em_contingencia(banco, dispositivo, sessao).await;
+    Ok(resultado)
+}
+
+/// Consulta uma nota da lista da empresa no emissor (ela pode ser de outro computador).
+pub async fn consultar_da_contingencia(
+    banco: &Banco,
+    dispositivo: &mut Dispositivo<'_>,
+    sessao: &SessaoAberta,
+    id: i64,
+) -> Resultado<ResultadoDaConsulta> {
+    let api = &Api::nova(&ativacao::vinculo(banco)?.url)?;
+    let operador = sessao.token_do_operador();
+    let resultado = dispositivo
+        .chamar(banco, api, |token| async move { api.consultar_contingencia(&token, operador, id).await })
+        .await?;
+    atualizar_notas_em_contingencia(banco, dispositivo, sessao).await;
+    Ok(resultado)
+}
+
+/// Releitura das notas locais ainda em contingência (no máximo 20 por vez), sem nunca falhar: é só acabamento.
+async fn atualizar_notas_em_contingencia(banco: &Banco, dispositivo: &mut Dispositivo<'_>, sessao: &SessaoAberta) {
+    let vendas: Vec<String> = banco
+        .com(|conexao| {
+            let mut consulta = conexao.prepare("SELECT venda FROM nfce WHERE situacao = 'contingencia' AND nfce_id IS NOT NULL ORDER BY atualizado_em LIMIT 20")?;
+            let linhas = consulta.query_map([], |linha| linha.get::<_, String>(0))?;
+            linhas.collect::<rusqlite::Result<Vec<String>>>()
+        })
+        .unwrap_or_default();
+    for venda in vendas {
+        let _ = consultar(banco, dispositivo, sessao, &venda).await;
+    }
 }

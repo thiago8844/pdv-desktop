@@ -63,7 +63,7 @@ describe("NfceDaVenda", () => {
     fireEvent.change(await screen.findByLabelText(/CPF\/CNPJ/), { target: { value: "52998224725" } });
     fireEvent.click(screen.getByRole("button", { name: /Emitir NFC-e/ }));
     expect(await screen.findByText("NFC-e 500, série 1 autorizada.")).toBeTruthy();
-    expect(comandos.emitir).toHaveBeenCalledWith("V1", "529.982.247-25", null);
+    expect(comandos.emitir).toHaveBeenCalledWith("V1", "529.982.247-25", null, null);
     expect(screen.getByText("Documento na nota: 529.982.247-25")).toBeTruthy();
   });
 
@@ -78,7 +78,7 @@ describe("NfceDaVenda", () => {
 
     fireEvent.change(screen.getByLabelText(/CPF\/CNPJ/), { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: /Emitir NFC-e/ }));
-    await waitFor(() => expect(comandos.emitir).toHaveBeenCalledWith("V1", null, null));
+    await waitFor(() => expect(comandos.emitir).toHaveBeenCalledWith("V1", null, null, null));
   });
 
   it("recusa do emissor mostra o motivo e deixa tentar de novo", async () => {
@@ -121,9 +121,38 @@ describe("NfceDaVenda", () => {
     comandos.nota.mockResolvedValue(null);
     comandos.emitir.mockResolvedValue(nota({}));
     montar("nfc_automatica", "529.982.247-25");
-    await waitFor(() => expect(comandos.emitir).toHaveBeenCalledWith("V1", "529.982.247-25", null));
+    await waitFor(() => expect(comandos.emitir).toHaveBeenCalledWith("V1", "529.982.247-25", null, null));
     expect(await screen.findByText("NFC-e 500, série 1 autorizada.")).toBeTruthy();
     expect(comandos.emitir).toHaveBeenCalledTimes(1);
+  });
+
+  it("sem resposta do emissor oferece a contingência, com motivo de pelo menos 15 caracteres", async () => {
+    comandos.nota.mockResolvedValue(null);
+    comandos.emitir
+      .mockRejectedValueOnce({ codigo: "sem_resposta", mensagem: "O emissor não respondeu a tempo." })
+      .mockResolvedValueOnce(nota({ situacao: "contingencia", mensagem: "Emitida em contingência." }));
+    montar("nfc_perguntar");
+    fireEvent.click(await screen.findByRole("button", { name: /Emitir NFC-e/ }));
+    expect(await screen.findByText("O emissor não respondeu. A SEFAZ pode estar fora do ar.")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Motivo da contingência"), { target: { value: "curto" } });
+    fireEvent.click(screen.getByRole("button", { name: "Emitir em contingência" }));
+    expect(await screen.findByText("Descreva o motivo com 15 a 255 caracteres.")).toBeTruthy();
+    expect(comandos.emitir).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(screen.getByLabelText("Motivo da contingência"), { target: { value: "SEFAZ fora do ar desde as 10h" } });
+    fireEvent.click(screen.getByRole("button", { name: "Emitir em contingência" }));
+    expect(await screen.findByText("NFC-e 500, série 1 emitida em contingência.")).toBeTruthy();
+    expect(comandos.emitir).toHaveBeenLastCalledWith("V1", null, null, "SEFAZ fora do ar desde as 10h");
+  });
+
+  it("falha de rede comum não oferece contingência", async () => {
+    comandos.nota.mockResolvedValue(null);
+    comandos.emitir.mockRejectedValue({ codigo: "sem_conexao", mensagem: "Sem resposta do servidor." });
+    montar("nfc_perguntar");
+    fireEvent.click(await screen.findByRole("button", { name: /Emitir NFC-e/ }));
+    await screen.findByText(/Sem resposta do servidor/);
+    expect(screen.queryByRole("button", { name: "Emitir em contingência" })).toBeNull();
   });
 
   it("imprime o DANFE da nota autorizada e avisa quando não dá", async () => {

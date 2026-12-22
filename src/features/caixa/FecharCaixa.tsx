@@ -18,6 +18,8 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useAtalho } from "@/features/atalhos/contexto";
 import { Tecla } from "@/features/atalhos/Tecla";
+import { consultaDaContingencia } from "@/features/nfce/consultas";
+import { textoDoAviso } from "@/features/nfce/CentralDeContingencia";
 import { escalar } from "@/features/venda/calculos";
 import { fecharCaixa, mensagemDeErro, type Fechamento } from "@/lib/comandos";
 
@@ -37,6 +39,7 @@ export function FecharCaixa() {
   const [fechado, setFechado] = useState<Fechamento | null>(null);
 
   const { data: resumo } = useQuery(consultaDoResumo);
+  const { data: contingencia } = useQuery(consultaDaContingencia);
   const valores = resumo?.valores;
   const esperado = valores ? escalar(valores.saldo, 2) : null;
   const contadoEmCentavos = escalar(contado, 2);
@@ -107,6 +110,12 @@ export function FecharCaixa() {
               <DialogTitle>Fechar o caixa</DialogTitle>
               <DialogDescription>Conte o dinheiro da gaveta e informe o total.</DialogDescription>
             </DialogHeader>
+            {contingencia && contingencia.quantidade > 0 && (
+              <p role="alert" className="rounded-md border border-amber-500 bg-amber-50 p-3 text-sm text-amber-900">
+                {textoDoAviso(contingencia.quantidade)} Antes de ir embora, transmita pela faixa no topo (Alt+K): elas precisam chegar à SEFAZ
+                até o fim do próximo dia útil.
+              </p>
+            )}
             {valores && (
               <dl className="grid grid-cols-2 gap-y-1 text-sm">
                 <dt className="text-muted-foreground">Abertura</dt>

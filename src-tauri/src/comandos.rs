@@ -6,7 +6,7 @@ use tauri::{State, async_runtime::Mutex};
 
 use crate::caixa::{self, Abertura, CaixaAberto, Fechamento, Movimento, ResumoDoCaixa};
 use crate::catalogo::{self, Situacao};
-use crate::api::{ClienteBuscado, ConfiguracaoNfce};
+use crate::api::{ClienteBuscado, ConfiguracaoNfce, ResultadoDaConsulta, ResultadoDaTransmissao, SituacaoDaContingencia};
 use crate::nfce::{self, DadosDaConfiguracaoNfce, NotaLocal};
 use crate::cancelamento::{self, VendaDoCaixa};
 use crate::cliente::{self, CadastroDeCliente, ClienteNovo};
@@ -259,6 +259,7 @@ pub async fn emitir_nfce(
     venda: String,
     cpf: Option<String>,
     email: Option<String>,
+    motivo_da_contingencia: Option<String>,
 ) -> Resultado<NotaLocal> {
     let pasta = app.pasta.clone();
     let banco = app.banco.clone();
@@ -269,7 +270,7 @@ pub async fn emitir_nfce(
         let Memoria { token, sessao } = &mut *memoria;
         let aberta = sessao::exigir_logado(sessao.as_ref())?;
         let mut dispositivo = Dispositivo { cofre: &CofreDoSistema, token };
-        let nota = nfce::emitir(&banco, &mut dispositivo, aberta, &venda, cpf.as_deref(), email.as_deref()).await?;
+        let nota = nfce::emitir(&banco, &mut dispositivo, aberta, &venda, cpf.as_deref(), email.as_deref(), motivo_da_contingencia.as_deref()).await?;
         // O DANFE e o XML ficam no computador desde já: reimprimir e conferir não dependem da internet.
         nfce::guardar_arquivos(&banco, &mut dispositivo, aberta, &pasta, &venda).await;
         Ok(nota)
@@ -299,6 +300,49 @@ pub async fn imprimir_danfe(app: State<'_, Aplicacao>, venda: String) -> Resulta
             )
         })?;
         Ok(caminho.display().to_string())
+    })
+    .await
+}
+
+/// Notas da empresa em contingência (faixa de aviso e central). Só com conexão.
+#[tauri::command]
+pub async fn situacao_da_contingencia(app: State<'_, Aplicacao>) -> Resultado<SituacaoDaContingencia> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let Memoria { token, sessao } = &mut *memoria;
+        let aberta = sessao::exigir_logado(sessao.as_ref())?;
+        nfce::situacao_da_contingencia(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token }, aberta).await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn transmitir_contingencia(app: State<'_, Aplicacao>) -> Resultado<ResultadoDaTransmissao> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let Memoria { token, sessao } = &mut *memoria;
+        let aberta = sessao::exigir_logado(sessao.as_ref())?;
+        nfce::transmitir_contingencia(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token }, aberta).await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn consultar_contingencia(app: State<'_, Aplicacao>, id: i64) -> Resultado<ResultadoDaConsulta> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let Memoria { token, sessao } = &mut *memoria;
+        let aberta = sessao::exigir_logado(sessao.as_ref())?;
+        nfce::consultar_da_contingencia(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token }, aberta, id).await
     })
     .await
 }

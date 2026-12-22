@@ -158,8 +158,48 @@ pub struct SituacaoDaNota {
     pub tem_xml: bool,
 }
 
-/// Quanto esperar pela emissão: o emissor pode levar mais de 60 s. Sem resposta, repete-se a mesma chamada.
-const ESPERA_DA_EMISSAO: Duration = Duration::from_secs(90);
+/// NFC-e da empresa esperando a SEFAZ (`GET /nfce/contingencia`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NotaEmContingencia {
+    pub id: i64,
+    pub numero: Option<i64>,
+    pub serie: Option<i64>,
+    pub valor: Option<f64>,
+    /// Há quantas horas a nota espera.
+    pub horas: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SituacaoDaContingencia {
+    pub quantidade: i64,
+    pub horas_da_mais_antiga: i64,
+    /// A transmissão está perto do prazo da SEFAZ (20 h ou mais de espera).
+    pub urgente: bool,
+    pub notas: Vec<NotaEmContingencia>,
+}
+
+/// Resultado de `POST /nfce/contingencia/transmitir`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResultadoDaTransmissao {
+    pub pendentes: i64,
+    pub autorizadas: i64,
+    pub rejeitadas: i64,
+    pub aguardando: i64,
+    pub mensagem: String,
+    pub situacao: SituacaoDaContingencia,
+}
+
+/// Resultado de `POST /nfce/{id}/consultas`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResultadoDaConsulta {
+    pub ok: bool,
+    pub mensagem: String,
+    pub status: String,
+}
+
+/// Quanto esperar pela emissão antes de oferecer a contingência ao operador. A chamada que ficou sem resposta pode ter
+/// terminado no servidor: repetir devolve a nota já emitida (`reaproveitada`), nunca uma segunda.
+const ESPERA_DA_EMISSAO: Duration = Duration::from_secs(30);
 
 /// Erros de `errors` do emissor: texto solto ou lista de textos (cadastro do produto).
 fn textos_dos_erros(erros: &Value) -> Vec<String> {
@@ -466,6 +506,7 @@ impl Api {
         venda: &str,
         cpf: Option<&str>,
         email: Option<&str>,
+        motivo_da_contingencia: Option<&str>,
     ) -> Resultado<Result<NotaEmitida, RecusaDaNfce>> {
         let pedido = self
             .cliente
@@ -473,7 +514,12 @@ impl Api {
             .timeout(ESPERA_DA_EMISSAO)
             .bearer_auth(token)
             .header("X-PDV-Operador", token_do_operador)
-            .json(&json!({ "cpf": cpf, "email": email }));
+            .json(&json!({
+                "cpf": cpf,
+                "email": email,
+                "contingencia": motivo_da_contingencia.is_some(),
+                "motivo_contingencia": motivo_da_contingencia,
+            }));
         match self.enviar::<Value>(pedido).await {
             Ok(corpo) => serde_json::from_value(corpo["data"].clone()).map(Ok).map_err(|_| {
                 Erro::novo("resposta_invalida", "O servidor respondeu em um formato inesperado.")
@@ -487,6 +533,36 @@ impl Api {
             }
             Err((erro, _)) => Err(erro),
         }
+    }
+
+    pub async fn contingencia(&self, token: &str, token_do_operador: &str) -> Resultado<SituacaoDaContingencia> {
+        let pedido = self
+            .cliente
+            .get(format!("{}/nfce/contingencia", self.base))
+            .bearer_auth(token)
+            .header("X-PDV-Operador", token_do_operador);
+        self.enviar(pedido).await.map_err(|(erro, _)| erro)
+    }
+
+    /// Pede ao servidor para transmitir todas as notas em contingência da empresa.
+    pub async fn transmitir_contingencia(&self, token: &str, token_do_operador: &str) -> Resultado<ResultadoDaTransmissao> {
+        let pedido = self
+            .cliente
+            .post(format!("{}/nfce/contingencia/transmitir", self.base))
+            .timeout(Duration::from_secs(120))
+            .bearer_auth(token)
+            .header("X-PDV-Operador", token_do_operador);
+        self.enviar(pedido).await.map_err(|(erro, _)| erro)
+    }
+
+    pub async fn consultar_contingencia(&self, token: &str, token_do_operador: &str, id: i64) -> Resultado<ResultadoDaConsulta> {
+        let pedido = self
+            .cliente
+            .post(format!("{}/nfce/{id}/consultas", self.base))
+            .timeout(Duration::from_secs(60))
+            .bearer_auth(token)
+            .header("X-PDV-Operador", token_do_operador);
+        self.enviar(pedido).await.map_err(|(erro, _)| erro)
     }
 
     pub async fn nfce(&self, token: &str, token_do_operador: &str, id: i64) -> Resultado<SituacaoDaNota> {
@@ -551,11 +627,16 @@ impl Api {
             .header("X-PDV-Protocolo", PROTOCOLO.to_string())
             .send()
             .await
-            .map_err(|_| {
-                let erro = Erro::novo(
-                    "sem_conexao",
-                    "Não foi possível falar com o ClickFinanças. Confira a internet.",
-                );
+            .map_err(|falha| {
+                // O servidor foi alcançado mas não respondeu a tempo: diferente de estar sem internet.
+                let erro = if falha.is_timeout() && !falha.is_connect() {
+                    Erro::novo("sem_resposta", "O servidor demorou para responder.")
+                } else {
+                    Erro::novo(
+                        "sem_conexao",
+                        "Não foi possível falar com o ClickFinanças. Confira a internet.",
+                    )
+                };
                 (erro, Value::Null)
             })?;
 

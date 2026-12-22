@@ -67,6 +67,8 @@ struct Servidor {
     situacao_da_nota: Value,
     /// Quantas vezes o DANFE foi baixado.
     downloads_do_danfe: usize,
+    /// O que `GET /nfce/contingencia` devolve.
+    contingencia: Value,
 }
 
 impl Servidor {
@@ -146,6 +148,16 @@ impl Servidor {
                     _ => self.emissoes.remove(0),
                 }
             }
+            "GET /api/pdv/v1/nfce/contingencia" => (200, self.contingencia.clone()),
+            "POST /api/pdv/v1/nfce/contingencia/transmitir" => {
+                // A SEFAZ voltou: tudo o que estava esperando é autorizado.
+                self.situacao_da_nota["status"] = json!("AUTORIZADO");
+                self.situacao_da_nota["contingencia"] = json!(false);
+                let situacao = json!({"quantidade": 0, "horas_da_mais_antiga": 0, "urgente": false, "notas": []});
+                self.contingencia = situacao.clone();
+                (200, json!({"pendentes": 2, "autorizadas": 1, "rejeitadas": 0, "aguardando": 1, "mensagem": "1 autorizada(s), 0 rejeitada(s), 1 ainda aguardando.", "situacao": situacao}))
+            }
+            "POST /api/pdv/v1/nfce/31/consultas" => (200, json!({"ok": true, "mensagem": "NFC-e autorizada pela SEFAZ.", "status": "AUTORIZADO"})),
             "GET /api/pdv/v1/nfce/31/danfe" => {
                 self.downloads_do_danfe += 1;
                 (200, json!("%PDF-1.4 danfe de teste"))
@@ -631,18 +643,18 @@ fn emite_a_nfce_guardando_o_andamento_e_sem_duplicar_a_nota() {
 
         // Venda que ainda não subiu: a emissão envia a fila antes de pedir a nota.
         let venda = crate::fila::enfileirar(&banco, "venda.registrar", 7, json!({"valor": 10})).unwrap();
-        let nota = emitir(&banco, &mut dispositivo, &operador, &venda, Some("529.982.247-25"), Some(" cliente@exemplo.com ")).await.unwrap();
+        let nota = emitir(&banco, &mut dispositivo, &operador, &venda, Some("529.982.247-25"), Some(" cliente@exemplo.com "), None).await.unwrap();
         assert_eq!(nota.situacao, Situacao::Autorizada);
         assert_eq!((nota.numero, nota.serie, nota.nfce_id), (Some(500), Some(1), Some(31)));
         assert!(nota.imprimivel && nota.erros.is_empty() && nota.mensagem.is_none());
         assert_eq!(crate::fila::resumo(&banco).unwrap().pendentes, 0);
         {
             let servidor = servidor.lock().unwrap();
-            assert_eq!(servidor.corpos_de_emissao[0], json!({"cpf": "52998224725", "email": "cliente@exemplo.com"}));
+            assert_eq!(servidor.corpos_de_emissao[0], json!({"cpf": "52998224725", "email": "cliente@exemplo.com", "contingencia": false, "motivo_contingencia": null}));
         }
 
         // Repetir não chama o servidor: a nota já existe.
-        let repetida = emitir(&banco, &mut dispositivo, &operador, &venda, None, None).await.unwrap();
+        let repetida = emitir(&banco, &mut dispositivo, &operador, &venda, None, None, None).await.unwrap();
         assert_eq!(repetida, nota);
         assert_eq!(servidor.lock().unwrap().chamadas_de_emissao, 1);
         assert_eq!(da_venda(&banco, &venda).unwrap().unwrap(), nota);
@@ -678,9 +690,9 @@ fn trata_cada_desfecho_da_emissao_com_mensagem_de_balcao() {
 
         // CPF inválido nem sai do computador
         let venda = nova_venda();
-        let erro = emitir(&banco, &mut dispositivo, &operador, &venda, Some("111.111.111-11"), None).await.unwrap_err();
+        let erro = emitir(&banco, &mut dispositivo, &operador, &venda, Some("111.111.111-11"), None, None).await.unwrap_err();
         assert_eq!(erro.codigo, "documento_invalido");
-        let erro = emitir(&banco, &mut dispositivo, &operador, &venda, None, Some("sem-arroba")).await.unwrap_err();
+        let erro = emitir(&banco, &mut dispositivo, &operador, &venda, None, Some("sem-arroba"), None).await.unwrap_err();
         assert_eq!(erro.codigo, "email_invalido");
         assert_eq!(servidor.lock().unwrap().chamadas_de_emissao, 0);
 
@@ -690,11 +702,11 @@ fn trata_cada_desfecho_da_emissao_com_mensagem_de_balcao() {
                 "errors": [["O produto Café não possui um código NCM."], "Outro problema"]})),
             (200, nfce_autorizada()),
         ];
-        let rejeitada = emitir(&banco, &mut dispositivo, &operador, &venda, None, None).await.unwrap();
+        let rejeitada = emitir(&banco, &mut dispositivo, &operador, &venda, None, None, None).await.unwrap();
         assert_eq!(rejeitada.situacao, Situacao::Rejeitada);
         assert_eq!(rejeitada.codigo.as_deref(), Some("nfce_cadastro_do_produto"));
         assert_eq!(rejeitada.erros, vec!["O produto Café não possui um código NCM.".to_string(), "Outro problema".to_string()]);
-        let autorizada = emitir(&banco, &mut dispositivo, &operador, &venda, None, None).await.unwrap();
+        let autorizada = emitir(&banco, &mut dispositivo, &operador, &venda, None, None, None).await.unwrap();
         assert_eq!((autorizada.situacao, autorizada.tentativas), (Situacao::Autorizada, 2));
         assert!(autorizada.erros.is_empty() && autorizada.codigo.is_none());
 
@@ -704,7 +716,7 @@ fn trata_cada_desfecho_da_emissao_com_mensagem_de_balcao() {
             200,
             json!({"sucesso": true, "message": "x", "data": {"id": 31, "numero": 501, "serie": 1, "chave": "4".repeat(44), "contingencia": true, "reaproveitada": false, "imprimivel": true}}),
         )];
-        let contingencia = emitir(&banco, &mut dispositivo, &operador, &venda, None, None).await.unwrap();
+        let contingencia = emitir(&banco, &mut dispositivo, &operador, &venda, None, None, None).await.unwrap();
         assert_eq!(contingencia.situacao, Situacao::Contingencia);
         assert!(contingencia.mensagem.unwrap().contains("contingência"));
         servidor.lock().unwrap().situacao_da_nota = situacao_da_nota("EM PROCESSAMENTO", true);
@@ -715,7 +727,7 @@ fn trata_cada_desfecho_da_emissao_com_mensagem_de_balcao() {
         // Resultado incerto: nada de tentar por outro caminho; fica marcada para o gerente
         let venda = nova_venda();
         servidor.lock().unwrap().emissoes = vec![(409, json!({"codigo": "nfce_resultado_incerto", "message": "x"}))];
-        let erro = emitir(&banco, &mut dispositivo, &operador, &venda, None, None).await.unwrap_err();
+        let erro = emitir(&banco, &mut dispositivo, &operador, &venda, None, None, None).await.unwrap_err();
         assert_eq!(erro.codigo, "nfce_resultado_incerto");
         assert!(erro.mensagem.contains("Chame o gerente"));
         let guardada = crate::nfce::da_venda(&banco, &venda).unwrap().unwrap();
@@ -724,12 +736,12 @@ fn trata_cada_desfecho_da_emissao_com_mensagem_de_balcao() {
         // Bloqueios do servidor deixam a nota pendente, com a orientação
         let venda = nova_venda();
         servidor.lock().unwrap().emissoes = vec![(409, json!({"codigo": "nfce_desativada", "message": "A emissão de NFC-e está desativada nas configurações."}))];
-        let erro = emitir(&banco, &mut dispositivo, &operador, &venda, None, None).await.unwrap_err();
+        let erro = emitir(&banco, &mut dispositivo, &operador, &venda, None, None, None).await.unwrap_err();
         assert_eq!(erro.codigo, "nfce_desativada");
         assert_eq!(crate::nfce::da_venda(&banco, &venda).unwrap().unwrap().situacao, Situacao::Pendente);
 
         // Venda que não existe neste computador
-        let erro = emitir(&banco, &mut dispositivo, &operador, "inexistente", None, None).await.unwrap_err();
+        let erro = emitir(&banco, &mut dispositivo, &operador, "inexistente", None, None, None).await.unwrap_err();
         assert_eq!(erro.codigo, "venda_desconhecida");
     });
 }
@@ -758,7 +770,7 @@ fn guarda_o_danfe_e_o_xml_no_computador_e_reabre_sem_baixar_de_novo() {
         // Antes de a nota existir não há o que imprimir
         assert_eq!(danfe_em_disco(&banco, &mut dispositivo, &operador, &pasta, &venda).await.unwrap_err().codigo, "nfce_inexistente");
 
-        emitir(&banco, &mut dispositivo, &operador, &venda, None, None).await.unwrap();
+        emitir(&banco, &mut dispositivo, &operador, &venda, None, None, None).await.unwrap();
         guardar_arquivos(&banco, &mut dispositivo, &operador, &pasta, &venda).await;
         let chave = "3".repeat(44);
         let pdf = pasta.join("nfce").join(format!("{chave}.pdf"));
@@ -772,6 +784,58 @@ fn guarda_o_danfe_e_o_xml_no_computador_e_reabre_sem_baixar_de_novo() {
         assert!(std::fs::read_dir(pasta.join("nfce")).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
     });
     let _ = std::fs::remove_dir_all(&pasta);
+}
+
+#[test]
+fn emite_em_contingencia_a_pedido_e_transmite_todas_as_notas_da_empresa() {
+    use crate::nfce::{Situacao, consultar_da_contingencia, da_venda, emitir, situacao_da_contingencia, transmitir_contingencia};
+    use crate::sessao::entrar;
+
+    let servidor = Arc::new(Mutex::new(Servidor {
+        contingencia: json!({"quantidade": 2, "horas_da_mais_antiga": 21, "urgente": true,
+            "notas": [{"id": 31, "numero": 500, "serie": 1, "valor": 12.5, "horas": 21}, {"id": 32, "numero": 501, "serie": 1, "valor": null, "horas": 2}]}),
+        situacao_da_nota: situacao_da_nota("EM PROCESSAMENTO", true),
+        emissoes: vec![(
+            200,
+            json!({"sucesso": true, "message": "x", "data": {"id": 31, "numero": 500, "serie": 1, "chave": "3".repeat(44), "contingencia": true, "reaproveitada": false, "imprimivel": true}}),
+        )],
+        ..Servidor::default()
+    }));
+    let url = subir(servidor.clone());
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true).await.unwrap();
+        let mut dispositivo = Dispositivo { cofre: &cofre, token: &mut token };
+        let operador = entrar(&banco, &mut dispositivo, "maria@loja.com", "certa").await.unwrap();
+        let venda = crate::fila::enfileirar(&banco, "venda.registrar", 7, json!({"valor": 10})).unwrap();
+
+        // Motivo da contingência pedida à mão: de 15 a 255 caracteres, conferido antes da rede
+        let erro = emitir(&banco, &mut dispositivo, &operador, &venda, None, None, Some("curto")).await.unwrap_err();
+        assert_eq!(erro.codigo, "motivo_invalido");
+        assert_eq!(servidor.lock().unwrap().chamadas_de_emissao, 0);
+
+        let nota = emitir(&banco, &mut dispositivo, &operador, &venda, None, None, Some("  Emissor sem resposta por mais de 20 segundos ")).await.unwrap();
+        assert_eq!(nota.situacao, Situacao::Contingencia);
+        assert_eq!(
+            servidor.lock().unwrap().corpos_de_emissao[0],
+            json!({"cpf": null, "email": null, "contingencia": true, "motivo_contingencia": "Emissor sem resposta por mais de 20 segundos"})
+        );
+
+        // A faixa de aviso: quantas, há quanto tempo, se é urgente
+        let situacao = situacao_da_contingencia(&banco, &mut dispositivo, &operador).await.unwrap();
+        assert_eq!((situacao.quantidade, situacao.horas_da_mais_antiga, situacao.urgente), (2, 21, true));
+        assert_eq!(situacao.notas[1].valor, None);
+
+        // Transmitir todas: o resumo vem do servidor e a nota deste computador acompanha
+        let resultado = transmitir_contingencia(&banco, &mut dispositivo, &operador).await.unwrap();
+        assert_eq!((resultado.autorizadas, resultado.aguardando, resultado.situacao.quantidade), (1, 1, 0));
+        assert_eq!(da_venda(&banco, &venda).unwrap().unwrap().situacao, Situacao::Autorizada);
+
+        let consulta = consultar_da_contingencia(&banco, &mut dispositivo, &operador, 31).await.unwrap();
+        assert!(consulta.ok && consulta.status == "AUTORIZADO");
+    });
 }
 
 #[test]
@@ -1788,7 +1852,7 @@ fn servidor_real_emite_a_nfce_da_venda() {
 
         let cpf = std::env::var("PDV_NFCE_CPF").ok();
         // A emissão sobe a fila sozinha: a venda ainda está só no computador.
-        let nota = nfce::emitir(&banco, &mut dispositivo, &sessao, &registrada.operacao_id, cpf.as_deref(), None).await;
+        let nota = nfce::emitir(&banco, &mut dispositivo, &sessao, &registrada.operacao_id, cpf.as_deref(), None, std::env::var("PDV_NFCE_MOTIVO").ok().as_deref()).await;
         println!("emitir: {nota:#?}");
         println!("fila pendente: {:?}", fila::resumo(&banco).unwrap());
         let linhas: Vec<(String, Option<String>)> = banco
@@ -1816,6 +1880,11 @@ fn servidor_real_emite_a_nfce_da_venda() {
                     println!("cancelar: {:#?}", nfce::cancelar(&banco, &mut dispositivo, &sessao, &registrada.operacao_id, "Teste de cancelamento da NFC-e no PDV desktop").await);
                 }
             }
+        }
+
+        println!("contingência da empresa: {:?}", nfce::situacao_da_contingencia(&banco, &mut dispositivo, &sessao).await);
+        if std::env::var("PDV_NFCE_TRANSMITIR").is_ok() {
+            println!("transmitir: {:?}", nfce::transmitir_contingencia(&banco, &mut dispositivo, &sessao).await);
         }
 
         // Deixa o caixa fechado no servidor: o próximo teste abre o dele sem conflito.

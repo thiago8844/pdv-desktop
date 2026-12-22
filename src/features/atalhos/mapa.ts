@@ -51,6 +51,7 @@ export const ATALHOS = {
   clientes: { teclas: ["Alt+C"], rotulo: "Clientes: cadastrar e consultar", grupo: "Caixa" },
   sangria: { teclas: ["Alt+S"], rotulo: "Sangria", grupo: "Caixa" },
   suprimento: { teclas: ["Alt+U"], rotulo: "Suprimento", grupo: "Caixa" },
+  contingencia: { teclas: ["Alt+K"], rotulo: "Notas em contingência (transmitir)", grupo: "Caixa" },
   fecharCaixa: { teclas: ["Alt+F"], rotulo: "Fechar o caixa", grupo: "Caixa" },
 
   ajuda: { teclas: ["F1"], rotulo: "Mostrar e esconder esta ajuda", grupo: "Geral" },
