@@ -1369,9 +1369,9 @@ fn combina_formas_de_pagamento_com_acrescimo_taxa_parcelas_em_aberto_e_troco_so_
         catalogo::sincronizar(&banco, &mut dispositivo).await.unwrap();
         caixa::abrir(&banco, &operador, "50", None).unwrap();
 
-        // Boleto fica de fora, e a forma somente à vista (Pix) perde a condição parcelada.
+        // Boleto (e o crediário, do mesmo tipo) entra; a forma somente à vista (Pix) perde a condição parcelada.
         let formas = venda::formas(&banco).unwrap();
-        assert_eq!(formas.iter().map(|f| f.id).collect::<Vec<_>>(), [3, 4, 5]);
+        assert_eq!(formas.iter().map(|f| f.id).collect::<Vec<_>>(), [3, 4, 5, 6]);
         let condicoes = |id: i64| formas.iter().find(|f| f.id == id).unwrap().condicoes.iter().map(|c| c.id).collect::<Vec<_>>();
         assert_eq!((condicoes(4), condicoes(5)), (vec![11, 12], vec![13]));
 
@@ -1379,7 +1379,7 @@ fn combina_formas_de_pagamento_com_acrescimo_taxa_parcelas_em_aberto_e_troco_so_
         assert_eq!(erro(venda::registrar(&banco, &operador, &Alcada::default(), &venda_de(vec![], None))), "sem_pagamento");
         assert_eq!(erro(venda::registrar(&banco, &operador, &Alcada::default(), &venda_de(vec![pagamento(3, 8, "50")], Some("50")))), "pagamento_nao_fecha");
         assert_eq!(erro(venda::registrar(&banco, &operador, &Alcada::default(), &venda_de(vec![pagamento(3, 8, "100")], Some("100")))), "pagamento_nao_fecha");
-        assert_eq!(erro(venda::registrar(&banco, &operador, &Alcada::default(), &venda_de(vec![pagamento(6, 14, "91,80")], None))), "forma_indisponivel");
+        assert_eq!(erro(venda::registrar(&banco, &operador, &Alcada::default(), &venda_de(vec![pagamento(99, 14, "91,80")], None))), "forma_indisponivel");
         assert_eq!(erro(venda::registrar(&banco, &operador, &Alcada::default(), &venda_de(vec![pagamento(5, 15, "91,80")], None))), "condicao_indisponivel");
         assert_eq!(erro(venda::registrar(&banco, &operador, &Alcada::default(), &venda_de(vec![pagamento(5, 13, "0")], None))), "valor_invalido");
 

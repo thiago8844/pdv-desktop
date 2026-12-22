@@ -285,8 +285,9 @@ pub fn buscar(banco: &Banco, termo: &str) -> Resultado<Vec<Produto>> {
         .collect()
 }
 
-/// Formas que o balcão sabe receber. Boleto e cheque dependem de emissão no servidor e ficam de fora.
-const TIPOS_ACEITOS: [&str; 4] = ["DINHEIRO", "CARTÃO", "CARTÃO DÉBITO", "PIX"];
+/// Formas que o balcão sabe receber. Boleto (inclui o crediário) entra como parcelas em aberto, como no PDV web. Cheque
+/// precisa de registro próprio e fica de fora.
+const TIPOS_ACEITOS: [&str; 5] = ["DINHEIRO", "CARTÃO", "CARTÃO DÉBITO", "PIX", "BOLETO"];
 
 /// Formas de pagamento do catálogo local, só com as condições que este PDV pode usar: parcelar (deixar parcelas em
 /// aberto) exige a configuração de venda a prazo, e formas somente à vista só têm a condição de uma parcela.
