@@ -818,6 +818,84 @@ fn central_de_pendencias_lista_o_que_nao_saiu_e_reenvia_so_o_que_pode() {
 }
 
 #[test]
+fn venda_com_nfce_autorizada_so_cancela_depois_da_nota_e_sem_deixar_a_nota_cancelada_por_nada() {
+    use crate::{
+        caixa, cancelamento, catalogo,
+        nfce::{self, Situacao},
+        sessao::entrar,
+        venda::{self, Alcada, EntradaDeVenda, ItemDeEntrada, PagamentoDeEntrada},
+    };
+
+    let servidor = Arc::new(Mutex::new(Servidor { situacao_da_nota: situacao_da_nota("AUTORIZADO", false), ..Servidor::default() }));
+    let url = subir(servidor.clone());
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+    let pasta = std::env::temp_dir().join(format!("pdv-cancela-{}", std::process::id()));
+    let venda_de = || EntradaDeVenda {
+        itens: vec![ItemDeEntrada { id: 12, quantidade: "2".into(), valor_unitario: None, desconto: None }],
+        pagamentos: vec![PagamentoDeEntrada { forma_id: 3, condicao_id: 8, valor: "91,80".into() }],
+        valor_entregue: None,
+        desconto: None,
+        vendedor_id: None,
+        observacao: None,
+        cliente: None,
+    };
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true).await.unwrap();
+        let mut dispositivo = Dispositivo { cofre: &cofre, token: &mut token };
+        atualizar(&banco, &mut dispositivo).await.unwrap();
+        let aberta = entrar(&banco, &mut dispositivo, "maria@loja.com", "certa").await.unwrap();
+        let operador = aberta.operador.operador.clone();
+        catalogo::sincronizar(&banco, &mut dispositivo).await.unwrap();
+        caixa::abrir(&banco, &operador, "50", None).unwrap();
+
+        let com_nota = venda::registrar(&banco, &operador, &Alcada::default(), &venda_de()).unwrap().operacao_id;
+        let mal_conferida = venda::registrar(&banco, &operador, &Alcada::default(), &venda_de()).unwrap().operacao_id;
+        let sem_nota = venda::registrar(&banco, &operador, &Alcada::default(), &venda_de()).unwrap().operacao_id;
+        let codigo = |r: Resultado<()>| r.err().unwrap().codigo;
+        let cancelar = |venda: &str, motivo: &str| cancelamento::cancelar(&banco, &operador, true, true, venda, motivo);
+
+        nfce::emitir(&banco, &mut dispositivo, &aberta, &com_nota, None, None, None).await.unwrap();
+        // Sem pedir para cancelar a nota, a venda não anda: o servidor a recusaria.
+        assert_eq!(codigo(cancelar(&com_nota, "desistiu da compra")), "nfce_em_vigor");
+
+        // Regra da venda que já falha de antemão não cancela a nota: motivo em branco e venda de outro caixa.
+        macro_rules! tentar {
+            ($venda:expr, $motivo:expr) => {
+                cancelamento::cancelar_com_nota(&banco, &mut dispositivo, &aberta, &pasta, &operador, true, true, $venda, $motivo, true).await
+            };
+        }
+        assert_eq!(codigo(tentar!(&com_nota, "  ")), "motivo_obrigatorio");
+        assert_eq!(codigo(tentar!("inexistente", "desistiu da compra")), "venda_inexistente");
+        assert_eq!(nfce::da_venda(&banco, &com_nota).unwrap().unwrap().situacao, Situacao::Autorizada);
+
+        // Justificativa curta demais para a SEFAZ: nada acontece, nem com a nota nem com a venda.
+        assert_eq!(codigo(tentar!(&com_nota, "troca")), "justificativa_invalida");
+        assert_eq!(nfce::da_venda(&banco, &com_nota).unwrap().unwrap().situacao, Situacao::Autorizada);
+        assert!(!cancelamento::listar(&banco, &operador, true, true).unwrap().iter().any(|v| v.cancelada));
+
+        // Cancela a nota e depois a venda.
+        tentar!(&com_nota, "Cliente desistiu da compra").unwrap();
+        assert_eq!(nfce::da_venda(&banco, &com_nota).unwrap().unwrap().situacao, Situacao::Cancelada);
+        let lista = cancelamento::listar(&banco, &operador, true, true).unwrap();
+        assert!(lista.iter().find(|v| v.operacao_id == com_nota).unwrap().cancelada);
+
+        // Contingência e resultado incerto pedem espera ou o gerente; nota rejeitada ou venda sem nota seguem direto.
+        for (situacao, esperado) in [(Situacao::Contingencia, "nfce_em_contingencia"), (Situacao::Incerta, "nfce_resultado_incerto"), (Situacao::Emitindo, "nfce_em_andamento")] {
+            banco
+                .com(|c| c.execute("INSERT OR REPLACE INTO nfce (venda, situacao, atualizado_em) VALUES (?1, ?2, '2026-12-22T10:00:00-03:00')", rusqlite::params![mal_conferida, format!("{situacao:?}").to_lowercase()]))
+                .unwrap();
+            assert_eq!(codigo(cancelar(&mal_conferida, "desistiu da compra")), esperado);
+        }
+        banco.com(|c| c.execute("UPDATE nfce SET situacao = 'rejeitada' WHERE venda = ?1", [&mal_conferida])).unwrap();
+        cancelar(&mal_conferida, "desistiu da compra").unwrap();
+        cancelar(&sem_nota, "desistiu da compra").unwrap();
+    });
+    let _ = std::fs::remove_dir_all(&pasta);
+}
+
+#[test]
 fn guarda_o_danfe_e_o_xml_no_computador_e_reabre_sem_baixar_de_novo() {
     use crate::nfce::{danfe_em_disco, emitir, guardar_arquivos};
     use crate::sessao::entrar;
@@ -1948,7 +2026,16 @@ fn servidor_real_emite_a_nfce_da_venda() {
                     }
                 }
                 if std::env::var("PDV_NFCE_CANCELAR").is_ok() {
-                    println!("cancelar: {:#?}", nfce::cancelar(&banco, &mut dispositivo, &sessao, &registrada.operacao_id, "Teste de cancelamento da NFC-e no PDV desktop").await);
+                    // Os dois passos: a nota na SEFAZ e depois a venda, que o servidor só aceita com a nota cancelada.
+                    let pasta = std::env::temp_dir().join("pdv-real-cancelamento");
+                    let feito = crate::cancelamento::cancelar_com_nota(
+                        &banco, &mut dispositivo, &sessao, &pasta, &operador, p.administrador, true, &registrada.operacao_id,
+                        "Teste de cancelamento da NFC-e no PDV desktop", true,
+                    )
+                    .await;
+                    println!("cancelar nota e venda: {feito:?}");
+                    println!("envio do cancelamento: {:?}", fila::enviar(&banco, &mut dispositivo).await);
+                    println!("situação da nota: {:?}", nfce::da_venda(&banco, &registrada.operacao_id).map(|n| n.map(|n| n.situacao)));
                 }
             }
         }

@@ -2,17 +2,22 @@
 //! `venda.cancelar`, preso à venda (que precisa chegar antes) e ao caixa, onde o servidor lança o estorno.
 //! Quem pode: administrador, ou o operador com a permissão `cancelar_venda`, só nas próprias vendas (como no servidor).
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
     api::Pessoa,
+    ativacao::Dispositivo,
+    sessao::SessaoAberta,
     banco::Banco,
     caixa,
     erro::{Erro, Resultado},
-    fila,
+    fila, nfce,
 };
 
 const MAXIMO_DO_MOTIVO: usize = 500;
@@ -111,15 +116,16 @@ pub fn listar(banco: &Banco, operador: &Pessoa, administrador: bool, pode_cancel
         .collect())
 }
 
-/// Grava o cancelamento de uma venda do caixa aberto. O dinheiro dela sai do saldo da gaveta.
-pub fn cancelar(
+/// Confere tudo o que impede o cancelamento, sem gravar nada. Devolve o id do caixa aberto.
+/// Roda antes de cancelar a NFC-e, para não deixar a nota cancelada e a venda de pé por uma regra que já se sabia.
+pub fn conferir(
     banco: &Banco,
     operador: &Pessoa,
     administrador: bool,
     pode_cancelar: bool,
     venda_id: &str,
     motivo: &str,
-) -> Resultado<()> {
+) -> Resultado<String> {
     let caixa = caixa::atual(banco)?.ok_or_else(|| Erro::novo("caixa_fechado", "Abra o caixa para cancelar vendas."))?;
     let motivo = motivo.trim();
     if motivo.is_empty() {
@@ -147,14 +153,59 @@ pub fn cancelar(
         return Err(Erro::novo("venda_ja_cancelada", "Esta venda já foi cancelada."));
     }
 
+    Ok(caixa.operacao_id)
+}
+
+/// Grava o cancelamento de uma venda do caixa aberto. O dinheiro dela sai do saldo da gaveta.
+/// Venda com NFC-e em vigor não passa: a nota é cancelada antes (o servidor recusaria a venda).
+pub fn cancelar(
+    banco: &Banco,
+    operador: &Pessoa,
+    administrador: bool,
+    pode_cancelar: bool,
+    venda_id: &str,
+    motivo: &str,
+) -> Resultado<()> {
+    let caixa = conferir(banco, operador, administrador, pode_cancelar, venda_id, motivo)?;
+    if let Some(nota) = nfce::da_venda(banco, venda_id)? {
+        if let Some(impedimento) = nfce::impedimento_do_cancelamento(nota.situacao) {
+            return Err(impedimento);
+        }
+    }
     fila::enfileirar_dependendo(
         banco,
         "venda.cancelar",
         operador.id,
-        json!({ "venda": venda_id, "motivo": motivo }),
-        Some(&caixa.operacao_id),
+        json!({ "venda": venda_id, "motivo": motivo.trim() }),
+        Some(&caixa),
         None,
         &[venda_id],
     )?;
     Ok(())
+}
+
+/// Cancela a venda e, se ela tem NFC-e autorizada e o operador pediu, a nota antes (o servidor só aceita cancelar a venda
+/// depois). Confere tudo o que se sabe de antemão antes de mexer na nota, para não deixar a nota cancelada e a venda de pé.
+/// Se a nota foi cancelada e a venda não (rede, por exemplo), repetir cancela só a venda.
+#[allow(clippy::too_many_arguments)]
+pub async fn cancelar_com_nota(
+    banco: &Banco,
+    dispositivo: &mut Dispositivo<'_>,
+    sessao: &SessaoAberta,
+    pasta: &Path,
+    operador: &Pessoa,
+    administrador: bool,
+    pode_cancelar: bool,
+    venda_id: &str,
+    motivo: &str,
+    cancelar_nota: bool,
+) -> Resultado<()> {
+    conferir(banco, operador, administrador, pode_cancelar, venda_id, motivo)?;
+    if let Some(nota) = nfce::da_venda(banco, venda_id)? {
+        if nota.situacao == nfce::Situacao::Autorizada && cancelar_nota {
+            nfce::cancelar(banco, dispositivo, sessao, venda_id, motivo).await?;
+            nfce::guardar_arquivos(banco, dispositivo, sessao, pasta, venda_id).await;
+        }
+    }
+    cancelar(banco, operador, administrador, pode_cancelar, venda_id, motivo)
 }

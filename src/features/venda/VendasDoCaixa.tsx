@@ -54,15 +54,25 @@ export function VendasDoCaixa() {
   const [alvo, setAlvo] = useState<VendaDoCaixa | null>(null);
   const [motivo, setMotivo] = useState("");
 
+  // A nota da venda escolhida decide o que o cancelamento exige.
+  const { data: notaDoAlvo } = useQuery({
+    queryKey: ["nfce", alvo?.operacao_id],
+    queryFn: () => notaDaVenda(alvo!.operacao_id),
+    enabled: alvo !== null,
+  });
+  const comNotaAutorizada = notaDoAlvo?.situacao === "autorizada";
+  const justificativaCurta = comNotaAutorizada && (motivo.trim().length < 15 || motivo.trim().length > 255);
+
   const { data: vendas = [], isLoading } = useQuery({ ...consultaDasVendasDoCaixa, enabled: aberto });
 
   const cancelamento = useMutation({
-    mutationFn: (venda: VendaDoCaixa) => cancelarVenda(venda.operacao_id, motivo),
+    mutationFn: (venda: VendaDoCaixa) => cancelarVenda(venda.operacao_id, motivo, notaDoAlvo?.situacao === "autorizada"),
     onSuccess: async () => {
       setAlvo(null);
       setMotivo("");
       await Promise.all([
         queryClient.invalidateQueries(consultaDasVendasDoCaixa),
+        queryClient.invalidateQueries({ queryKey: ["nfce"] }),
         queryClient.invalidateQueries(consultaDoResumo),
         queryClient.invalidateQueries(consultaDaFila),
       ]);
@@ -108,7 +118,14 @@ export function VendasDoCaixa() {
             <p>
               Cancelar a venda <strong>nº {alvo.numero_local}</strong> de {emReais(centavosDe(alvo.total))}?
             </p>
-            <Label htmlFor="motivo-do-cancelamento">Motivo</Label>
+            {comNotaAutorizada && (
+              <p role="note" className="rounded-md border border-amber-500 bg-amber-50 p-3 text-sm text-amber-900">
+                Esta venda tem a NFC-e {notaDoAlvo?.numero ?? ""} autorizada. Primeiro a nota é cancelada na SEFAZ e, em seguida, a venda. O motivo
+                abaixo vai como justificativa da nota: descreva com 15 a 255 caracteres. O prazo do cancelamento é do emissor; fora dele, a SEFAZ recusa e
+                nada é cancelado.
+              </p>
+            )}
+            <Label htmlFor="motivo-do-cancelamento">{comNotaAutorizada ? "Motivo (justificativa da NFC-e)" : "Motivo"}</Label>
             <Textarea
               id="motivo-do-cancelamento"
               autoFocus
@@ -125,9 +142,9 @@ export function VendasDoCaixa() {
               <Button type="button" variant="ghost" disabled={cancelamento.isPending} onClick={() => setAlvo(null)}>
                 Voltar
               </Button>
-              <Button type="submit" variant="destructive" disabled={cancelamento.isPending || motivo.trim() === ""}>
+              <Button type="submit" variant="destructive" disabled={cancelamento.isPending || motivo.trim() === "" || justificativaCurta}>
                 {cancelamento.isPending && <Loader2 className="animate-spin" aria-hidden />}
-                Cancelar venda
+                {comNotaAutorizada ? "Cancelar NFC-e e venda" : "Cancelar venda"}
               </Button>
             </DialogFooter>
           </form>

@@ -239,7 +239,9 @@ export type VendaDoCaixa = {
   pode_cancelar: boolean;
 };
 export const vendasDoCaixa = () => invoke<VendaDoCaixa[]>("vendas_do_caixa");
-export const cancelarVenda = (venda: string, motivo: string) => invoke<void>("cancelar_venda", { venda, motivo });
+/** `cancelarNota`: a venda tem NFC-e autorizada e o motivo também serve de justificativa para cancelá-la (15 a 255 caracteres). */
+export const cancelarVenda = (venda: string, motivo: string, cancelarNota = false) =>
+  invoke<void>("cancelar_venda", { venda, motivo, cancelarNota });
 
 /** Cadastro de cliente feito neste computador e o que aconteceu com o envio. */
 export type CadastroDeCliente = {

@@ -354,6 +354,24 @@ pub async fn consultar(
     Ok(nota)
 }
 
+/// Por que a venda ainda não pode ser cancelada por causa da nota (`None`: pode). Só a nota autorizada tem saída
+/// (cancelá-la antes); as demais pedem espera ou o gerente.
+pub fn impedimento_do_cancelamento(situacao: Situacao) -> Option<Erro> {
+    match situacao {
+        Situacao::Autorizada => Some(Erro::novo("nfce_em_vigor", "Esta venda tem NFC-e autorizada. Cancele a nota antes de cancelar a venda.")),
+        Situacao::Contingencia => Some(Erro::novo(
+            "nfce_em_contingencia",
+            "A NFC-e desta venda está em contingência. Transmita as notas (Alt+K) e, depois de autorizada, cancele a nota e a venda.",
+        )),
+        Situacao::Emitindo => Some(Erro::novo("nfce_em_andamento", "A NFC-e desta venda está sendo emitida. Consulte a nota antes de cancelar a venda.")),
+        Situacao::Incerta => Some(Erro::novo(
+            "nfce_resultado_incerto",
+            "Não dá para saber se a NFC-e desta venda saiu. Chame o gerente: ele confere no emissor e libera em Configurações > PDV.",
+        )),
+        Situacao::Pendente | Situacao::Rejeitada | Situacao::Cancelada => None,
+    }
+}
+
 /// Cancela a NFC-e autorizada (permissão de cancelar nota no servidor; só notas deste terminal). Justificativa de 15 a 255 caracteres.
 pub async fn cancelar(
     banco: &Banco,

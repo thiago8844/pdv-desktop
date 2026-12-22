@@ -528,19 +528,31 @@ pub async fn vendas_do_caixa(app: State<'_, Aplicacao>) -> Resultado<Vec<VendaDo
 
 /// Grava o cancelamento de uma venda do caixa aberto e tenta enviá-lo já.
 #[tauri::command]
-pub async fn cancelar_venda(app: State<'_, Aplicacao>, venda: String, motivo: String) -> Resultado<()> {
+pub async fn cancelar_venda(
+    app: State<'_, Aplicacao>,
+    venda: String,
+    motivo: String,
+    // Quando a venda tem NFC-e autorizada, o motivo também vira a justificativa do cancelamento da nota.
+    cancelar_nota: Option<bool>,
+) -> Resultado<()> {
+    let pasta = app.pasta.clone();
     let banco = app.banco.clone();
     let memoria = app.memoria.clone();
 
     em_segundo_plano(async move {
         let mut memoria = memoria.lock().await;
-        let aberta = sessao::exigir_logado(memoria.sessao.as_ref())?;
+        let Memoria { token, sessao } = &mut *memoria;
+        let aberta = sessao::exigir_logado(sessao.as_ref())?;
         let permissoes = &aberta.operador.permissoes;
         let (administrador, pode_cancelar) = (permissoes.administrador, permissoes.cancelar_venda);
         let operador = aberta.operador.operador.clone();
-        cancelamento::cancelar(&banco, &operador, administrador, pode_cancelar, &venda, &motivo)?;
-        let Memoria { token, .. } = &mut *memoria;
-        let _ = fila::enviar(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token }).await;
+        let mut dispositivo = Dispositivo { cofre: &CofreDoSistema, token };
+
+        cancelamento::cancelar_com_nota(
+            &banco, &mut dispositivo, aberta, &pasta, &operador, administrador, pode_cancelar, &venda, &motivo, cancelar_nota == Some(true),
+        )
+        .await?;
+        let _ = fila::enviar(&banco, &mut dispositivo).await;
         Ok(())
     })
     .await
