@@ -10,6 +10,7 @@ import { useAtalho } from "@/features/atalhos/contexto";
 import { Tecla } from "@/features/atalhos/Tecla";
 import { emitirNfce, mensagemDeErro, type NotaDaVenda, notaDaVenda, type PoliticaNfce } from "@/lib/comandos";
 
+import { BotaoDoDanfe } from "./BotaoDoDanfe";
 import { erroDoDocumento, erroDoEmail, mascararDocumento } from "./documento";
 
 const chaveDaConsulta = (venda: string) => ["nfce", venda] as const;
@@ -52,6 +53,9 @@ function Resultado({ nota }: { nota: NotaDaVenda }) {
             <p className="font-medium">{identificacao} autorizada.</p>
             {nota.chave && <p className="break-all font-mono text-xs">{chaveEmBlocos(nota.chave)}</p>}
             {nota.cpf && <p className="text-xs">Documento na nota: {mascararDocumento(nota.cpf)}</p>}
+            <div className="mt-2">
+              <BotaoDoDanfe venda={nota.venda} atalho />
+            </div>
           </div>
         </div>
       );
@@ -62,6 +66,9 @@ function Resultado({ nota }: { nota: NotaDaVenda }) {
           <div>
             <p className="font-medium">{identificacao} emitida em contingência.</p>
             <p>{nota.mensagem}</p>
+            <div className="mt-2">
+              <BotaoDoDanfe venda={nota.venda} atalho />
+            </div>
           </div>
         </div>
       );

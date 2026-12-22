@@ -39,6 +39,7 @@ pub fn run() {
             app.manage(comandos::Aplicacao {
                 banco: Arc::new(banco),
                 memoria: Default::default(),
+                pasta: pasta.clone(),
             });
             Ok(())
         })
@@ -57,6 +58,7 @@ pub fn run() {
             comandos::ler_configuracao_nfce,
             comandos::salvar_configuracao_nfce,
             comandos::emitir_nfce,
+            comandos::imprimir_danfe,
             comandos::nota_da_venda,
             comandos::consultar_nfce,
             comandos::cancelar_nfce,

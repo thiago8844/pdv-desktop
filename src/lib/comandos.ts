@@ -355,3 +355,6 @@ export const notaDaVenda = (venda: string) => invoke<NotaDaVenda | null>("nota_d
 export const consultarNfce = (venda: string) => invoke<NotaDaVenda>("consultar_nfce", { venda });
 export const cancelarNfce = (venda: string, justificativa: string) =>
   invoke<NotaDaVenda>("cancelar_nfce", { venda, justificativa });
+
+/** Baixa o DANFE (se ainda não estiver no computador) e abre o PDF no leitor do sistema. Devolve o caminho do arquivo. */
+export const imprimirDanfe = (venda: string) => invoke<string>("imprimir_danfe", { venda });

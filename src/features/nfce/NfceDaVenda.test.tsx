@@ -6,11 +6,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AtalhosProvider } from "@/features/atalhos/AtalhosProvider";
 import type { NotaDaVenda } from "@/lib/comandos";
 
-const comandos = vi.hoisted(() => ({ emitir: vi.fn(), nota: vi.fn() }));
+const comandos = vi.hoisted(() => ({ emitir: vi.fn(), nota: vi.fn(), danfe: vi.fn() }));
 vi.mock("@/lib/comandos", async (original) => ({
   ...(await original<typeof import("@/lib/comandos")>()),
   emitirNfce: comandos.emitir,
   notaDaVenda: comandos.nota,
+  imprimirDanfe: comandos.danfe,
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 
@@ -123,6 +124,17 @@ describe("NfceDaVenda", () => {
     await waitFor(() => expect(comandos.emitir).toHaveBeenCalledWith("V1", "529.982.247-25", null));
     expect(await screen.findByText("NFC-e 500, série 1 autorizada.")).toBeTruthy();
     expect(comandos.emitir).toHaveBeenCalledTimes(1);
+  });
+
+  it("imprime o DANFE da nota autorizada e avisa quando não dá", async () => {
+    comandos.nota.mockResolvedValue(nota({}));
+    comandos.danfe.mockResolvedValueOnce("/dados/nfce/x.pdf").mockRejectedValueOnce({ codigo: "sem_conexao", mensagem: "Sem conexão para buscar o DANFE." });
+    montar("nfc_perguntar");
+    const botao = await screen.findByRole("button", { name: /Imprimir DANFE/ });
+    fireEvent.click(botao);
+    await waitFor(() => expect(comandos.danfe).toHaveBeenCalledWith("V1"));
+    fireEvent.click(botao);
+    await waitFor(() => expect(comandos.danfe).toHaveBeenCalledTimes(2));
   });
 
   it("formata a chave em blocos de quatro dígitos", () => {

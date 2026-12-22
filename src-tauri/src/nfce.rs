@@ -1,6 +1,8 @@
 //! NFC-e. A nota é emitida pelo servidor (IntegraNotas): o terminal pede, mostra o resultado e deixa o gerente
 //! conferir e acertar a configuração (série, próximo número, CSC). Certificado, token e ambiente só mudam no sistema web.
 
+use std::path::{Path, PathBuf};
+
 use chrono::Local;
 use rusqlite::{OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -377,8 +379,7 @@ pub async fn cancelar(
     Ok(nota)
 }
 
-/// Arquivo da nota para imprimir ou guardar: `danfe` (PDF) ou `xml`. A impressão (etapa 3) é quem o usa.
-#[allow(dead_code)]
+/// Arquivo da nota para imprimir ou guardar: `danfe` (PDF) ou `xml`.
 pub async fn arquivo(
     banco: &Banco,
     dispositivo: &mut Dispositivo<'_>,
@@ -490,4 +491,102 @@ pub async fn salvar_configuracao(
             async move { api.salvar_nfce_configuracao(&token, operador, &corpo).await }
         })
         .await
+}
+
+/// Pasta onde ficam os DANFE baixados, ao lado do banco. Reimprimir uma nota autorizada não precisa de internet.
+fn pasta_dos_danfe(pasta: &Path) -> PathBuf {
+    pasta.join("nfce")
+}
+
+/// Nome do arquivo: a chave tem 44 dígitos; qualquer outra coisa não vira nome de arquivo.
+/// Cada fase da nota tem o seu PDF (o da contingência é substituído quando a SEFAZ autoriza, e o do cancelamento
+/// é outro), então uma cópia velha nunca passa por a atual.
+fn arquivo_do_danfe(pasta: &Path, chave: &str, situacao: Situacao) -> Resultado<PathBuf> {
+    if chave.len() != 44 || !chave.chars().all(|c| c.is_ascii_digit()) {
+        return Err(Erro::novo("nfce_inexistente", "A chave da NFC-e não é válida."));
+    }
+    let fase = match situacao {
+        Situacao::Contingencia => "-contingencia",
+        Situacao::Cancelada => "-cancelada",
+        _ => "",
+    };
+    Ok(pasta_dos_danfe(pasta).join(format!("{chave}{fase}.pdf")))
+}
+
+fn gravar_no_disco(pasta: &Path, destino: &Path, bytes: &[u8]) -> Resultado<()> {
+    std::fs::create_dir_all(pasta_dos_danfe(pasta))
+        .map_err(|e| Erro::novo("disco", format!("Não foi possível criar a pasta das notas: {e}")))?;
+    // Grava inteiro num arquivo temporário e renomeia: um corte de energia não deixa arquivo pela metade.
+    let mut nome = destino.as_os_str().to_owned();
+    nome.push(".tmp");
+    let temporario = PathBuf::from(nome);
+    std::fs::write(&temporario, bytes)
+        .and_then(|()| std::fs::rename(&temporario, destino))
+        .map_err(|e| Erro::novo("disco", format!("Não foi possível guardar o arquivo da nota: {e}")))
+}
+
+/// Guarda no computador o DANFE e o XML da nota assim que ela sai, sem atrapalhar a venda se falhar: a cópia local
+/// deixa reimprimir sem internet e serve de backup do XML. Nunca devolve erro.
+pub async fn guardar_arquivos(
+    banco: &Banco,
+    dispositivo: &mut Dispositivo<'_>,
+    sessao: &SessaoAberta,
+    pasta: &Path,
+    venda: &str,
+) {
+    let Ok(Some(nota)) = da_venda(banco, venda) else { return };
+    if !matches!(nota.situacao, Situacao::Autorizada | Situacao::Contingencia | Situacao::Cancelada) {
+        return;
+    }
+    let _ = danfe_em_disco(banco, dispositivo, sessao, pasta, venda).await;
+    let Some(chave) = nota.chave.as_deref() else { return };
+    let fase = match nota.situacao {
+        Situacao::Contingencia => "-contingencia",
+        Situacao::Cancelada => "-cancelada",
+        _ => "",
+    };
+    if let Ok(bytes) = arquivo(banco, dispositivo, sessao, venda, "xml").await {
+        let _ = gravar_no_disco(pasta, &pasta_dos_danfe(pasta).join(format!("{chave}{fase}.xml")), &bytes);
+    }
+}
+
+/// Deixa o DANFE da nota em disco e devolve o caminho. O que já está no computador não é baixado de novo.
+pub async fn danfe_em_disco(
+    banco: &Banco,
+    dispositivo: &mut Dispositivo<'_>,
+    sessao: &SessaoAberta,
+    pasta: &Path,
+    venda: &str,
+) -> Resultado<PathBuf> {
+    let (nota, _) = com_id(banco, venda)?;
+    let destino = arquivo_do_danfe(
+        pasta,
+        nota.chave.as_deref().ok_or_else(|| Erro::novo("nfce_inexistente", "Esta nota ainda não tem chave de acesso."))?,
+        nota.situacao,
+    )?;
+    // Já está no computador: abre na hora, sem rede (contingência e cancelamento têm arquivo próprio).
+    if destino.is_file() {
+        return Ok(destino);
+    }
+    if !matches!(nota.situacao, Situacao::Autorizada | Situacao::Contingencia | Situacao::Cancelada) {
+        return Err(Erro::novo("nfce_sem_danfe", "Só dá para imprimir a NFC-e depois de emitida."));
+    }
+    let bytes = match arquivo(banco, dispositivo, sessao, venda, "danfe").await {
+        Ok(bytes) => bytes,
+        Err(erro) if erro.codigo == "sem_conexao" => {
+            return Err(Erro::novo(
+                "sem_conexao",
+                "Sem conexão para buscar o DANFE. Assim que a internet voltar, imprima de novo pelas vendas do caixa.",
+            ));
+        }
+        Err(erro) if erro.codigo == "arquivo_indisponivel" => {
+            return Err(Erro::novo("arquivo_indisponivel", "O DANFE ainda não está disponível. Tente de novo em instantes."));
+        }
+        Err(erro) => return Err(erro),
+    };
+    if !bytes.starts_with(b"%PDF") {
+        return Err(Erro::novo("arquivo_invalido", "O servidor não entregou um PDF. Tente de novo."));
+    }
+    gravar_no_disco(pasta, &destino, &bytes)?;
+    Ok(destino)
 }

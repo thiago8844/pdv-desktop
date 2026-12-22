@@ -65,6 +65,8 @@ struct Servidor {
     corpos_de_emissao: Vec<Value>,
     /// O que `GET /nfce/31` devolve.
     situacao_da_nota: Value,
+    /// Quantas vezes o DANFE foi baixado.
+    downloads_do_danfe: usize,
 }
 
 impl Servidor {
@@ -144,6 +146,11 @@ impl Servidor {
                     _ => self.emissoes.remove(0),
                 }
             }
+            "GET /api/pdv/v1/nfce/31/danfe" => {
+                self.downloads_do_danfe += 1;
+                (200, json!("%PDF-1.4 danfe de teste"))
+            }
+            "GET /api/pdv/v1/nfce/31/xml" => (200, json!("<?xml version=\"1.0\"?><nfeProc/>")),
             "GET /api/pdv/v1/nfce/31" => (200, self.situacao_da_nota.clone()),
             "POST /api/pdv/v1/nfce/31/cancelamentos" => {
                 let mut situacao = self.situacao_da_nota.clone();
@@ -272,7 +279,11 @@ fn subir(servidor: Arc<Mutex<Servidor>>) -> String {
                 .lock()
                 .unwrap()
                 .responder(rota, serde_json::from_slice(&corpo).unwrap_or(Value::Null));
-            let texto = resposta.to_string();
+            // Texto puro vira o corpo como está (arquivos); o resto é JSON.
+            let texto = match &resposta {
+                Value::String(texto) => texto.clone(),
+                outro => outro.to_string(),
+            };
             write!(conexao, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{texto}", texto.len()).unwrap();
         }
     });
@@ -721,6 +732,46 @@ fn trata_cada_desfecho_da_emissao_com_mensagem_de_balcao() {
         let erro = emitir(&banco, &mut dispositivo, &operador, "inexistente", None, None).await.unwrap_err();
         assert_eq!(erro.codigo, "venda_desconhecida");
     });
+}
+
+#[test]
+fn guarda_o_danfe_e_o_xml_no_computador_e_reabre_sem_baixar_de_novo() {
+    use crate::nfce::{danfe_em_disco, emitir, guardar_arquivos};
+    use crate::sessao::entrar;
+
+    let servidor = Arc::new(Mutex::new(Servidor {
+        situacao_da_nota: situacao_da_nota("AUTORIZADO", false),
+        ..Servidor::default()
+    }));
+    let url = subir(servidor.clone());
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+    let pasta = std::env::temp_dir().join(format!("pdv-danfe-{}-{}", std::process::id(), url.len() + servidor.as_ref() as *const _ as usize % 1000));
+    let _ = std::fs::remove_dir_all(&pasta);
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true).await.unwrap();
+        let mut dispositivo = Dispositivo { cofre: &cofre, token: &mut token };
+        let operador = entrar(&banco, &mut dispositivo, "maria@loja.com", "certa").await.unwrap();
+        let venda = crate::fila::enfileirar(&banco, "venda.registrar", 7, json!({"valor": 10})).unwrap();
+
+        // Antes de a nota existir não há o que imprimir
+        assert_eq!(danfe_em_disco(&banco, &mut dispositivo, &operador, &pasta, &venda).await.unwrap_err().codigo, "nfce_inexistente");
+
+        emitir(&banco, &mut dispositivo, &operador, &venda, None, None).await.unwrap();
+        guardar_arquivos(&banco, &mut dispositivo, &operador, &pasta, &venda).await;
+        let chave = "3".repeat(44);
+        let pdf = pasta.join("nfce").join(format!("{chave}.pdf"));
+        assert_eq!(std::fs::read(&pdf).unwrap(), b"%PDF-1.4 danfe de teste");
+        assert!(std::fs::read_to_string(pasta.join("nfce").join(format!("{chave}.xml"))).unwrap().contains("nfeProc"));
+        assert_eq!(servidor.lock().unwrap().downloads_do_danfe, 1);
+
+        // Reimprimir usa a cópia do computador
+        assert_eq!(danfe_em_disco(&banco, &mut dispositivo, &operador, &pasta, &venda).await.unwrap(), pdf);
+        assert_eq!(servidor.lock().unwrap().downloads_do_danfe, 1);
+        assert!(std::fs::read_dir(pasta.join("nfce")).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
+    });
+    let _ = std::fs::remove_dir_all(&pasta);
 }
 
 #[test]
@@ -1752,6 +1803,9 @@ fn servidor_real_emite_a_nfce_da_venda() {
         if let Ok(nota) = nota.as_ref() {
             if nota.nfce_id.is_some() {
                 println!("consultar: {:#?}", nfce::consultar(&banco, &mut dispositivo, &sessao, &registrada.operacao_id).await);
+                let pasta = std::env::temp_dir().join("pdv-nfce-real");
+                nfce::guardar_arquivos(&banco, &mut dispositivo, &sessao, &pasta, &registrada.operacao_id).await;
+                println!("arquivos guardados em {}: {:?}", pasta.display(), std::fs::read_dir(pasta.join("nfce")).map(|d| d.map(|e| e.unwrap().file_name()).collect::<Vec<_>>()));
                 for tipo in ["danfe", "xml"] {
                     match nfce::arquivo(&banco, &mut dispositivo, &sessao, &registrada.operacao_id, tipo).await {
                         Ok(bytes) => println!("{tipo}: {} bytes, começa com {:?}", bytes.len(), String::from_utf8_lossy(&bytes[..bytes.len().min(14)])),

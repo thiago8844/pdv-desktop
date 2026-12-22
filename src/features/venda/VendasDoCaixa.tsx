@@ -17,12 +17,35 @@ import { Textarea } from "@/components/ui/textarea";
 import { useAtalho } from "@/features/atalhos/contexto";
 import { Tecla } from "@/features/atalhos/Tecla";
 import { consultaDaFila, consultaDasVendasDoCaixa, consultaDoResumo } from "@/features/caixa/consultas";
-import { cancelarVenda, mensagemDeErro, type VendaDoCaixa } from "@/lib/comandos";
+import { BotaoDoDanfe } from "@/features/nfce/BotaoDoDanfe";
+import { cancelarVenda, mensagemDeErro, notaDaVenda, type VendaDoCaixa } from "@/lib/comandos";
 
 import { centavosDe, emReais } from "./calculos";
 
 const hora = (instante: string) =>
   new Date(instante).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+
+const ROTULO_DA_NOTA = {
+  pendente: "NFC-e pendente",
+  emitindo: "NFC-e em andamento",
+  autorizada: "NFC-e autorizada",
+  contingencia: "NFC-e em contingência",
+  rejeitada: "NFC-e rejeitada",
+  incerta: "NFC-e incerta",
+  cancelada: "NFC-e cancelada",
+} as const;
+
+// Situação da NFC-e da venda e, se já saiu, a reimpressão do DANFE (a cópia fica no computador).
+function NfceDaLinha({ venda }: { venda: string }) {
+  const { data: nota } = useQuery({ queryKey: ["nfce", venda], queryFn: () => notaDaVenda(venda) });
+  if (!nota) return null;
+  return (
+    <>
+      <span className="text-xs text-muted-foreground">{ROTULO_DA_NOTA[nota.situacao]}</span>
+      {(nota.situacao === "autorizada" || nota.situacao === "contingencia") && <BotaoDoDanfe venda={venda} tamanho="sm" />}
+    </>
+  );
+}
 
 // Vendas do caixa aberto, para conferir e cancelar. O dinheiro de uma venda cancelada sai do saldo da gaveta.
 export function VendasDoCaixa() {
@@ -126,6 +149,7 @@ export function VendasDoCaixa() {
                   <span className="text-xs text-muted-foreground">
                     {venda.cancelada ? "Cancelada" : venda.enviada ? "Enviada" : "Aguardando envio"}
                   </span>
+                  {venda.enviada && <NfceDaLinha venda={venda.operacao_id} />}
                   {venda.pode_cancelar && (
                     <Button variant="outline" size="sm" onClick={() => setAlvo(venda)}>
                       Cancelar

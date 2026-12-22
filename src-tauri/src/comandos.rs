@@ -33,6 +33,8 @@ pub struct Aplicacao {
     pub banco: Arc<Banco>,
     /// Uma chamada à API por vez: o código de ativação é de uso único e o instante assinado só pode crescer.
     pub memoria: Arc<Mutex<Memoria>>,
+    /// Pasta de dados do aplicativo (banco e DANFE baixados).
+    pub pasta: std::path::PathBuf,
 }
 
 #[tauri::command]
@@ -258,6 +260,7 @@ pub async fn emitir_nfce(
     cpf: Option<String>,
     email: Option<String>,
 ) -> Resultado<NotaLocal> {
+    let pasta = app.pasta.clone();
     let banco = app.banco.clone();
     let memoria = app.memoria.clone();
 
@@ -265,7 +268,37 @@ pub async fn emitir_nfce(
         let mut memoria = memoria.lock().await;
         let Memoria { token, sessao } = &mut *memoria;
         let aberta = sessao::exigir_logado(sessao.as_ref())?;
-        nfce::emitir(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token }, aberta, &venda, cpf.as_deref(), email.as_deref()).await
+        let mut dispositivo = Dispositivo { cofre: &CofreDoSistema, token };
+        let nota = nfce::emitir(&banco, &mut dispositivo, aberta, &venda, cpf.as_deref(), email.as_deref()).await?;
+        // O DANFE e o XML ficam no computador desde já: reimprimir e conferir não dependem da internet.
+        nfce::guardar_arquivos(&banco, &mut dispositivo, aberta, &pasta, &venda).await;
+        Ok(nota)
+    })
+    .await
+}
+
+/// Baixa o DANFE da nota (se ainda não estiver no computador) e o abre no leitor de PDF do sistema, de onde o
+/// operador imprime na impressora que quiser. Devolve o caminho do arquivo.
+#[tauri::command]
+pub async fn imprimir_danfe(app: State<'_, Aplicacao>, venda: String) -> Resultado<String> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+    let pasta = app.pasta.clone();
+
+    em_segundo_plano(async move {
+        let caminho = {
+            let mut memoria = memoria.lock().await;
+            let Memoria { token, sessao } = &mut *memoria;
+            let aberta = sessao::exigir_logado(sessao.as_ref())?;
+            nfce::danfe_em_disco(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token }, aberta, &pasta, &venda).await?
+        };
+        open::that_detached(&caminho).map_err(|e| {
+            Erro::novo(
+                "sem_leitor_de_pdf",
+                format!("O DANFE foi baixado, mas nenhum programa abriu o PDF ({e}). Ele está em {}.", caminho.display()),
+            )
+        })?;
+        Ok(caminho.display().to_string())
     })
     .await
 }
@@ -279,6 +312,7 @@ pub async fn nota_da_venda(app: State<'_, Aplicacao>, venda: String) -> Resultad
 
 #[tauri::command]
 pub async fn consultar_nfce(app: State<'_, Aplicacao>, venda: String) -> Resultado<NotaLocal> {
+    let pasta = app.pasta.clone();
     let banco = app.banco.clone();
     let memoria = app.memoria.clone();
 
@@ -286,13 +320,17 @@ pub async fn consultar_nfce(app: State<'_, Aplicacao>, venda: String) -> Resulta
         let mut memoria = memoria.lock().await;
         let Memoria { token, sessao } = &mut *memoria;
         let aberta = sessao::exigir_logado(sessao.as_ref())?;
-        nfce::consultar(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token }, aberta, &venda).await
+        let mut dispositivo = Dispositivo { cofre: &CofreDoSistema, token };
+        let nota = nfce::consultar(&banco, &mut dispositivo, aberta, &venda).await?;
+        nfce::guardar_arquivos(&banco, &mut dispositivo, aberta, &pasta, &venda).await;
+        Ok(nota)
     })
     .await
 }
 
 #[tauri::command]
 pub async fn cancelar_nfce(app: State<'_, Aplicacao>, venda: String, justificativa: String) -> Resultado<NotaLocal> {
+    let pasta = app.pasta.clone();
     let banco = app.banco.clone();
     let memoria = app.memoria.clone();
 
@@ -300,7 +338,10 @@ pub async fn cancelar_nfce(app: State<'_, Aplicacao>, venda: String, justificati
         let mut memoria = memoria.lock().await;
         let Memoria { token, sessao } = &mut *memoria;
         let aberta = sessao::exigir_logado(sessao.as_ref())?;
-        nfce::cancelar(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token }, aberta, &venda, &justificativa).await
+        let mut dispositivo = Dispositivo { cofre: &CofreDoSistema, token };
+        let nota = nfce::cancelar(&banco, &mut dispositivo, aberta, &venda, &justificativa).await?;
+        nfce::guardar_arquivos(&banco, &mut dispositivo, aberta, &pasta, &venda).await;
+        Ok(nota)
     })
     .await
 }

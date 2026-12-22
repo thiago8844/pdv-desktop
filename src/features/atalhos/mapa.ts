@@ -44,6 +44,7 @@ export const ATALHOS = {
   dinheiroRecebido: { teclas: ["F10"], rotulo: "Dinheiro recebido (troco)", grupo: "Pagamento" },
   finalizar: { teclas: ["F12", "Ctrl+Enter"], rotulo: "Finalizar a venda", grupo: "Pagamento" },
   emitirNfce: { teclas: ["Alt+N"], rotulo: "Emitir a NFC-e da venda registrada", grupo: "Pagamento" },
+  imprimirDanfe: { teclas: ["Alt+D"], rotulo: "Imprimir o DANFE da NFC-e emitida", grupo: "Pagamento" },
   imprimir: { teclas: ["Ctrl+P"], rotulo: "Imprimir o comprovante da venda registrada", grupo: "Pagamento" },
 
   vendasDoCaixa: { teclas: ["Alt+V"], rotulo: "Vendas do caixa (cancelar venda)", grupo: "Caixa" },
