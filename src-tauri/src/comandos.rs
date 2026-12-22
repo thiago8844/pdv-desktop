@@ -6,7 +6,8 @@ use tauri::{State, async_runtime::Mutex};
 
 use crate::caixa::{self, Abertura, CaixaAberto, Fechamento, Movimento, ResumoDoCaixa};
 use crate::catalogo::{self, Situacao};
-use crate::api::ClienteBuscado;
+use crate::api::{ClienteBuscado, ConfiguracaoNfce};
+use crate::nfce::{self, DadosDaConfiguracaoNfce};
 use crate::cancelamento::{self, VendaDoCaixa};
 use crate::cliente::{self, CadastroDeCliente, ClienteNovo};
 use crate::venda::{self, Alcada, EntradaDeVenda, Forma, ItemDeEntrada, Previa, Produto, TotaisDosItens, VendaRegistrada, Vendedor};
@@ -212,6 +213,38 @@ pub async fn buscar_opcoes_pdv(app: State<'_, Aplicacao>) -> Resultado<OpcoesPdv
             aberta,
         )
         .await
+    })
+    .await
+}
+
+/// Configuração da NFC-e no servidor (série, próximo número, CSC, ambiente, certificado). Só o gerente.
+#[tauri::command]
+pub async fn ler_configuracao_nfce(app: State<'_, Aplicacao>) -> Resultado<ConfiguracaoNfce> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let Memoria { token, sessao } = &mut *memoria;
+        let aberta = sessao::exigir_gerente(sessao.as_ref())?;
+        nfce::ler_configuracao(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token }, aberta).await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn salvar_configuracao_nfce(
+    app: State<'_, Aplicacao>,
+    dados: DadosDaConfiguracaoNfce,
+) -> Resultado<ConfiguracaoNfce> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let Memoria { token, sessao } = &mut *memoria;
+        let aberta = sessao::exigir_gerente(sessao.as_ref())?;
+        nfce::salvar_configuracao(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token }, aberta, &dados).await
     })
     .await
 }

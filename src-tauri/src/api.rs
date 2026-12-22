@@ -87,6 +87,38 @@ pub struct OpcoesPdv {
     pub planos_entrada: Vec<PlanoEntrada>,
 }
 
+/// Situação do certificado digital da empresa, só para conferência: quem o troca é o sistema web.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CertificadoFiscal {
+    pub nome: Option<String>,
+    pub validade: Option<String>,
+    pub dias_restantes: Option<i64>,
+    /// `valido`, `vencendo`, `vencido` ou `desconhecida`.
+    pub situacao: String,
+}
+
+/// Configuração da NFC-e guardada no servidor (`GET /nfce/configuracao`). O CSC nunca chega inteiro.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfiguracaoNfce {
+    pub modulo_ativo: bool,
+    pub ativo: bool,
+    pub serie: Option<i64>,
+    pub proximo_numero: Option<i64>,
+    pub csc_id: Option<String>,
+    pub csc_preenchido: bool,
+    pub csc_final: Option<String>,
+    /// `homologacao` ou `producao`; `None` se ainda não foi escolhido.
+    pub ambiente: Option<String>,
+    pub token_configurado: bool,
+    pub certificado: CertificadoFiscal,
+    pub politica: Option<String>,
+    /// O servidor usa o IntegraNotas simulado: as notas não têm valor fiscal.
+    pub simulado: bool,
+    pub pronto: bool,
+    pub pendencias: Vec<String>,
+    pub pode_editar: bool,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Sessao {
     pub token: String,
@@ -147,6 +179,16 @@ pub struct ClienteBuscado {
 #[derive(Debug, Deserialize)]
 struct ListaDeClientes {
     clientes: Vec<ClienteBuscado>,
+}
+
+/// Recusa de validação do servidor (`errors` por campo): a primeira mensagem de cada campo, em uma frase só.
+fn mensagens_de_validacao(corpo: &Value) -> Option<String> {
+    let campos = corpo["errors"].as_object()?;
+    let mensagens: Vec<&str> = campos
+        .values()
+        .filter_map(|mensagens| mensagens.get(0).and_then(Value::as_str))
+        .collect();
+    (!mensagens.is_empty()).then(|| mensagens.join(" "))
 }
 
 /// Codifica para uso em query string: mantém só letras, números e `-._~`.
@@ -340,6 +382,30 @@ impl Api {
         Ok(lista.clientes)
     }
 
+    pub async fn nfce_configuracao(&self, token: &str, token_do_operador: &str) -> Resultado<ConfiguracaoNfce> {
+        let pedido = self
+            .cliente
+            .get(format!("{}/nfce/configuracao", self.base))
+            .bearer_auth(token)
+            .header("X-PDV-Operador", token_do_operador);
+        self.enviar(pedido).await.map_err(|(erro, _)| erro)
+    }
+
+    pub async fn salvar_nfce_configuracao(
+        &self,
+        token: &str,
+        token_do_operador: &str,
+        dados: &Value,
+    ) -> Resultado<ConfiguracaoNfce> {
+        let pedido = self
+            .cliente
+            .put(format!("{}/nfce/configuracao", self.base))
+            .bearer_auth(token)
+            .header("X-PDV-Operador", token_do_operador)
+            .json(dados);
+        self.enviar(pedido).await.map_err(|(erro, _)| erro)
+    }
+
     /// Em caso de erro devolve também o corpo, que pode trazer dados para a recuperação.
     async fn enviar<T: DeserializeOwned>(
         &self,
@@ -381,6 +447,9 @@ impl Api {
             });
         let mensagem = match status.as_u16() {
             429 if corpo["codigo"].is_null() => "Muitas tentativas. Aguarde um minuto.".to_string(),
+            422 if mensagens_de_validacao(&corpo).is_some() => {
+                mensagens_de_validacao(&corpo).unwrap_or_default()
+            }
             _ => corpo["message"]
                 .as_str()
                 .filter(|texto| !texto.is_empty())

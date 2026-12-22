@@ -12,6 +12,7 @@ mod configuracao;
 mod dinheiro;
 mod erro;
 mod fila;
+mod nfce;
 mod sessao;
 mod venda;
 #[cfg(test)]
@@ -53,6 +54,8 @@ pub fn run() {
             comandos::ler_configuracao_pdv,
             comandos::salvar_configuracao_pdv,
             comandos::buscar_opcoes_pdv,
+            comandos::ler_configuracao_nfce,
+            comandos::salvar_configuracao_nfce,
             comandos::estado_do_caixa,
             comandos::opcoes_de_abertura,
             comandos::abrir_caixa,

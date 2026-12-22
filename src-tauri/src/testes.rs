@@ -57,6 +57,8 @@ struct Servidor {
     revogado: bool,
     /// Quando ligado, o próximo pedido com cursor recebe `410 catalogo_reiniciar` (e desliga).
     expirar_cursor: bool,
+    /// Configuração da NFC-e que `GET /nfce/configuracao` devolve (o `PUT` a altera).
+    nfce: Value,
 }
 
 impl Servidor {
@@ -122,6 +124,23 @@ impl Servidor {
                         "desconto_maximo_percentual": "10.00"
                     }),
                 )
+            }
+            "GET /api/pdv/v1/nfce/configuracao" => (200, self.nfce.clone()),
+            "PUT /api/pdv/v1/nfce/configuracao" => {
+                if corpo["nfce_numero"] == 1 {
+                    return (
+                        422,
+                        json!({"message": "A última nota desta série já usou o número 20. Informe 21 ou mais. (and 1 more error)",
+                            "errors": {"nfce_numero": ["A última nota desta série já usou o número 20. Informe 21 ou mais."], "nfce_csc_id": ["O ID do CSC pode ter no máximo 10 caracteres."]}}),
+                    );
+                }
+                self.nfce["ativo"] = corpo["nfce_ativo"].clone();
+                self.nfce["serie"] = corpo["nfce_serie"].clone();
+                self.nfce["proximo_numero"] = corpo["nfce_numero"].clone();
+                self.nfce["csc_id"] = corpo["nfce_csc_id"].clone();
+                self.nfce["csc_preenchido"] = json!(true);
+                self.nfce["csc_final"] = json!(corpo["nfce_csc"].as_str().filter(|c| !c.is_empty()).map(|c| c[c.len().saturating_sub(4)..].to_string()).unwrap_or_else(|| "1234".into()));
+                (200, self.nfce.clone())
             }
             "GET /api/pdv/v1/configuracoes-pdv/opcoes" => (
                 200,
@@ -480,6 +499,69 @@ fn so_o_gerente_le_salva_e_consulta_as_configuracoes_do_pdv() {
             "configuracao_invalida"
         );
         assert_eq!(configuracao::ler(&banco).unwrap(), nova);
+    });
+}
+
+fn nfce_do_servidor(pode_editar: bool) -> Value {
+    json!({
+        "modulo_ativo": true, "ativo": true, "serie": 1, "proximo_numero": 500, "csc_id": "1", "csc_preenchido": true,
+        "csc_final": "1234", "ambiente": "homologacao", "token_configurado": true,
+        "certificado": {"nome": null, "validade": null, "dias_restantes": null, "situacao": "desconhecida"},
+        "politica": "nfc_perguntar", "simulado": true, "pronto": true, "pendencias": [], "pode_editar": pode_editar
+    })
+}
+
+#[test]
+fn le_e_altera_a_configuracao_da_nfce_so_com_conferencia_antes_da_rede() {
+    use crate::nfce::{DadosDaConfiguracaoNfce, ler_configuracao, salvar_configuracao};
+    use crate::sessao::entrar;
+
+    let servidor = Arc::new(Mutex::new(Servidor { nfce: nfce_do_servidor(true), ..Servidor::default() }));
+    let url = subir(servidor.clone());
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true).await.unwrap();
+        let mut dispositivo = Dispositivo { cofre: &cofre, token: &mut token };
+        let gerente = entrar(&banco, &mut dispositivo, "maria@loja.com", "gerente").await.unwrap();
+
+        let atual = ler_configuracao(&banco, &mut dispositivo, &gerente).await.unwrap();
+        assert_eq!((atual.serie, atual.proximo_numero), (Some(1), Some(500)));
+        assert_eq!(atual.csc_final.as_deref(), Some("1234"));
+        assert!(atual.simulado && atual.pronto);
+
+        // Conferências que não precisam da rede
+        let base = DadosDaConfiguracaoNfce { ativo: true, serie: Some(2), proximo_numero: Some(700), csc_id: Some("2".into()), csc: None };
+        let recusa = |dados: DadosDaConfiguracaoNfce| dados.validar(&atual).unwrap_err();
+        assert_eq!(recusa(DadosDaConfiguracaoNfce { serie: None, ..base.clone() }).mensagem, "Informe a série da NFC-e.");
+        assert_eq!(recusa(DadosDaConfiguracaoNfce { serie: Some(1000), ..base.clone() }).codigo, "configuracao_invalida");
+        assert_eq!(recusa(DadosDaConfiguracaoNfce { proximo_numero: None, ..base.clone() }).mensagem, "Informe o próximo número da NFC-e.");
+        assert_eq!(recusa(DadosDaConfiguracaoNfce { csc_id: Some("  ".into()), ..base.clone() }).mensagem, "Informe o ID do CSC da NFC-e.");
+        // Com o CSC já guardado, deixar em branco é manter. Sem CSC guardado, é obrigatório.
+        base.validar(&atual).unwrap();
+        let sem_csc = crate::api::ConfiguracaoNfce { csc_preenchido: false, ..atual.clone() };
+        assert!(base.validar(&sem_csc).unwrap_err().mensagem.starts_with("Informe o CSC"));
+        // Desligada, só o interruptor importa.
+        DadosDaConfiguracaoNfce { ativo: false, serie: None, proximo_numero: None, csc_id: None, csc: None }.validar(&sem_csc).unwrap();
+
+        // Salva e relê o que o servidor devolveu
+        let salva = salvar_configuracao(&banco, &mut dispositivo, &gerente, &base).await.unwrap();
+        assert_eq!((salva.serie, salva.proximo_numero), (Some(2), Some(700)));
+        assert_eq!(salva.csc_final.as_deref(), Some("1234"));
+
+        // A recusa do servidor chega como uma frase só, com a mensagem de cada campo
+        let numero_baixo = DadosDaConfiguracaoNfce { proximo_numero: Some(1), ..base.clone() };
+        let erro = salvar_configuracao(&banco, &mut dispositivo, &gerente, &numero_baixo).await.unwrap_err();
+        assert_eq!(
+            erro.mensagem,
+            "O ID do CSC pode ter no máximo 10 caracteres. A última nota desta série já usou o número 20. Informe 21 ou mais."
+        );
+
+        // Sem permissão fiscal no servidor o terminal nem tenta alterar
+        servidor.lock().unwrap().nfce = nfce_do_servidor(false);
+        let erro = salvar_configuracao(&banco, &mut dispositivo, &gerente, &base).await.unwrap_err();
+        assert_eq!(erro.codigo, "sem_permissao");
     });
 }
 

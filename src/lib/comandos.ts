@@ -292,3 +292,36 @@ export function mensagemDeErro(erro: unknown): string {
   if (typeof erro === "object" && erro && "mensagem" in erro) return String(erro.mensagem);
   return String(erro);
 }
+
+export type SituacaoDoCertificado = "valido" | "vencendo" | "vencido" | "desconhecida";
+
+/** Configuração da NFC-e no servidor. O CSC nunca vem inteiro: só se está preenchido e os 4 últimos caracteres. */
+export type ConfiguracaoNfce = {
+  modulo_ativo: boolean;
+  ativo: boolean;
+  serie: number | null;
+  proximo_numero: number | null;
+  csc_id: string | null;
+  csc_preenchido: boolean;
+  csc_final: string | null;
+  ambiente: "homologacao" | "producao" | null;
+  token_configurado: boolean;
+  certificado: { nome: string | null; validade: string | null; dias_restantes: number | null; situacao: SituacaoDoCertificado };
+  politica: string | null;
+  simulado: boolean;
+  pronto: boolean;
+  pendencias: string[];
+  pode_editar: boolean;
+};
+
+export type DadosDaConfiguracaoNfce = {
+  ativo: boolean;
+  serie: number | null;
+  proximo_numero: number | null;
+  csc_id: string | null;
+  csc: string | null;
+};
+
+export const lerConfiguracaoNfce = () => invoke<ConfiguracaoNfce>("ler_configuracao_nfce");
+export const salvarConfiguracaoNfce = (dados: DadosDaConfiguracaoNfce) =>
+  invoke<ConfiguracaoNfce>("salvar_configuracao_nfce", { dados });

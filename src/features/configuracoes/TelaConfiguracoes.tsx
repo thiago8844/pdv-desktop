@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { ConfiguracaoDaNfce } from "@/features/nfce/ConfiguracaoDaNfce";
 import { mensagemDeErro, type OpcoesPdv, salvarConfiguracaoPdv } from "@/lib/comandos";
 
 import { consultaDaConfiguracao, consultaDasOpcoes } from "./consultas";
@@ -260,7 +261,7 @@ export function TelaConfiguracoes() {
             rotulo="Série da NFC-e"
             inputMode="numeric"
             placeholder="Ex.: 2"
-            ajuda="Guardada neste caixa. Por enquanto a emissão usa a série da empresa, até a revisão fiscal."
+            ajuda="Guardada neste caixa para a contingência sem internet. A emissão normal usa a série e o número da empresa (seção NFC-e da empresa)."
           />
           <Texto control={control} name="caixa.numero_nfce" rotulo="Próximo número da NFC-e" inputMode="numeric" placeholder="Ex.: 15" />
         </Secao>
@@ -364,6 +365,10 @@ export function TelaConfiguracoes() {
           <Escolha control={control} name="comprovante" rotulo="Comprovante de venda" escolhas={COMPROVANTES} />
           <Escolha control={control} name="nota_promissoria" rotulo="Nota promissória" escolhas={NOTAS} />
           <Escolha control={control} name="nfce" rotulo="NFC-e na venda" escolhas={POLITICAS_NFCE} />
+        </Secao>
+
+        <Secao titulo="NFC-e da empresa" descricao="Guardada no servidor e usada por todos os caixas. Só aparece com conexão.">
+          <ConfiguracaoDaNfce />
         </Secao>
       </div>
 
