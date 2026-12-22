@@ -5,13 +5,18 @@ import ReactDOM from "react-dom/client";
 
 import { queryClient } from "@/app/consultas";
 import { router } from "@/app/rotas";
+import { Toaster } from "@/components/ui/sonner";
+import { AtalhosProvider } from "@/features/atalhos/AtalhosProvider";
 
 import "./index.css";
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      <AtalhosProvider>
+        <RouterProvider router={router} />
+      </AtalhosProvider>
+      <Toaster position="top-center" richColors />
     </QueryClientProvider>
   </React.StrictMode>,
 );

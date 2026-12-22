@@ -50,13 +50,25 @@ export function emReais(centavos: bigint): string {
   return (Number(centavos) / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 }
 
-/** Soma 1 à quantidade digitada, mantendo até três casas. */
-export function maisUm(quantidade: string): string {
-  const atual = escalar(quantidade, 3) ?? 0n;
-  const novo = atual + 1000n;
-  const inteiro = novo / 1000n;
-  const fracao = (novo % 1000n).toString().padStart(3, "0").replace(/0+$/, "");
+/** Milésimos em texto, com até três casas e sem zeros que sobram: 2500n vira "2,5". */
+function quantidadeEmTexto(milesimos: bigint): string {
+  const inteiro = milesimos / 1000n;
+  const fracao = (milesimos % 1000n).toString().padStart(3, "0").replace(/0+$/, "");
   return fracao ? `${inteiro},${fracao}` : `${inteiro}`;
+}
+
+/** Soma duas quantidades digitadas (o que não for número vale zero), mantendo até três casas. */
+export function somarQuantidades(quantidade: string, outra: string): string {
+  return quantidadeEmTexto((escalar(quantidade, 3) ?? 0n) + (escalar(outra, 3) ?? 0n));
+}
+
+/** Soma 1 à quantidade digitada, mantendo até três casas. */
+export const maisUm = (quantidade: string) => somarQuantidades(quantidade, "1");
+
+/** Tira 1 da quantidade, sem passar de 1: para tirar o item da venda, use remover. */
+export function menosUm(quantidade: string): string {
+  const atual = escalar(quantidade, 3);
+  return atual === null || atual <= 1000n ? quantidade : quantidadeEmTexto(atual - 1000n);
 }
 
 /** Centavos como texto para digitar ("31,80"). */

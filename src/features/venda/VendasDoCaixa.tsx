@@ -14,6 +14,8 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { useAtalho } from "@/features/atalhos/contexto";
+import { Tecla } from "@/features/atalhos/Tecla";
 import { consultaDaFila, consultaDasVendasDoCaixa, consultaDoResumo } from "@/features/caixa/consultas";
 import { cancelarVenda, mensagemDeErro, type VendaDoCaixa } from "@/lib/comandos";
 
@@ -54,10 +56,14 @@ export function VendasDoCaixa() {
     }
   };
 
+  useAtalho("vendasDoCaixa", () => fechar(true));
+
   return (
     <Dialog open={aberto} onOpenChange={fechar}>
       <DialogTrigger asChild>
-        <Button variant="outline">Vendas</Button>
+        <Button variant="outline">
+          Vendas <Tecla id="vendasDoCaixa" />
+        </Button>
       </DialogTrigger>
       <DialogContent className="max-w-2xl">
         <DialogHeader>

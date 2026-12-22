@@ -16,6 +16,8 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { useAtalho } from "@/features/atalhos/contexto";
+import { Tecla } from "@/features/atalhos/Tecla";
 import { escalar } from "@/features/venda/calculos";
 import { fecharCaixa, mensagemDeErro, type Fechamento } from "@/lib/comandos";
 
@@ -60,21 +62,23 @@ export function FecharCaixa() {
     fechamento.mutate();
   };
 
+  const mudar = (abrir: boolean) => {
+    if (fechamento.isPending || fechado) return;
+    if (abrir) {
+      setContado("");
+      setMotivo("");
+      fechamento.reset();
+    }
+    setAberto(abrir);
+  };
+  useAtalho("fecharCaixa", () => mudar(true));
+
   return (
-    <Dialog
-      open={aberto}
-      onOpenChange={(abrir) => {
-        if (fechamento.isPending || fechado) return;
-        if (abrir) {
-          setContado("");
-          setMotivo("");
-          fechamento.reset();
-        }
-        setAberto(abrir);
-      }}
-    >
+    <Dialog open={aberto} onOpenChange={mudar}>
       <DialogTrigger asChild>
-        <Button variant="outline">Fechar caixa</Button>
+        <Button variant="outline">
+          Fechar caixa <Tecla id="fecharCaixa" />
+        </Button>
       </DialogTrigger>
       <DialogContent showCloseButton={false}>
         {fechado ? (

@@ -1,9 +1,13 @@
 import { Plus, Trash2 } from "lucide-react";
-import { useId } from "react";
+import { useId, useState } from "react";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useAtalho } from "@/features/atalhos/contexto";
+import { atalhoDaForma, type IdDoAtalho } from "@/features/atalhos/mapa";
+import { Tecla } from "@/features/atalhos/Tecla";
 import type { Condicao, FormaDePagamento } from "@/lib/comandos";
 
 import { emTexto, type LinhaDePagamento } from "./calculos";
@@ -13,6 +17,12 @@ const nomeDaCondicao = ({ parcelas, acrescimo }: Condicao) => {
   const juros = Number(acrescimo);
   return juros > 0 ? `${rotulo} · +${juros.toLocaleString("pt-BR")}%` : rotulo;
 };
+
+/** Alt+1 a Alt+9: um atalho por forma do catálogo, na ordem em que aparecem. */
+function AtalhoDaForma({ id, aoApertar, ativo }: { id: IdDoAtalho; aoApertar: () => void; ativo: boolean }) {
+  useAtalho(id, aoApertar, { ativo });
+  return null;
+}
 
 type Props = {
   formas: FormaDePagamento[];
@@ -26,9 +36,17 @@ type Props = {
 // Uma ou mais formas de pagamento da venda: forma, condição (à vista ou parcelas) e quanto dos itens cada uma cobre.
 export function PagamentoDaVenda({ formas, linhas, valores, desabilitado, onChange }: Props) {
   const id = useId();
+  const [condicaoAberta, setCondicaoAberta] = useState(false);
+  // As teclas mexem na última linha: a que o operador acabou de acrescentar, ou a única.
+  const ultima = linhas[linhas.length - 1];
+  const formaDaUltima = formas.find((atual) => atual.id === ultima?.forma_id);
 
   const alterar = (chave: number, mudanca: Partial<LinhaDePagamento>) =>
     onChange(linhas.map((linha) => (linha.chave === chave ? { ...linha, ...mudanca } : linha)));
+
+  const escolherForma = (forma: FormaDePagamento) => {
+    if (ultima) alterar(ultima.chave, { forma_id: forma.id, condicao_id: forma.condicoes[0].id });
+  };
 
   const adicionar = () => {
     const forma = formas.find((atual) => atual.tipo !== "DINHEIRO") ?? formas[0];
@@ -43,12 +61,51 @@ export function PagamentoDaVenda({ formas, linhas, valores, desabilitado, onChan
     ]);
   };
 
+  const teclado = !desabilitado && ultima !== undefined;
+  useAtalho("combinarFormas", () => (formas.length === 0 ? false : adicionar()), { ativo: !desabilitado });
+  useAtalho(
+    "condicao",
+    () => {
+      if (!formaDaUltima || formaDaUltima.condicoes.length < 2) {
+        toast.info("Esta forma de pagamento tem uma condição só.", { id: "condicao" });
+        return;
+      }
+      setCondicaoAberta(true);
+    },
+    { ativo: teclado },
+  );
+
   return (
     <fieldset className="flex flex-col gap-3" disabled={desabilitado}>
       <legend className="mb-1 text-sm font-medium">Pagamento</legend>
+      {formas.slice(0, 9).map((forma, indice) => {
+        const id = atalhoDaForma(indice + 1);
+        return id && <AtalhoDaForma key={forma.id} id={id} ativo={teclado} aoApertar={() => escolherForma(forma)} />;
+      })}
+      {ultima && formas.length > 1 && (
+        <div className="flex flex-wrap gap-1" role="group" aria-label="Escolha rápida da forma de pagamento">
+          {formas.slice(0, 9).map((forma, indice) => (
+            <Button
+              key={forma.id}
+              type="button"
+              size="sm"
+              variant={forma.id === ultima.forma_id ? "default" : "outline"}
+              aria-pressed={forma.id === ultima.forma_id}
+              onClick={() => escolherForma(forma)}
+            >
+              {forma.nome}
+              <Tecla
+                combinacao={`Alt+${indice + 1}`}
+                className={forma.id === ultima.forma_id ? "border-primary-foreground/30 bg-primary-foreground/15 text-primary-foreground" : undefined}
+              />
+            </Button>
+          ))}
+        </div>
+      )}
       {linhas.map((linha, indice) => {
         const forma = formas.find((atual) => atual.id === linha.forma_id);
         const valor = valores[indice];
+        const eUltima = linha.chave === ultima?.chave;
         return (
           <div key={linha.chave} className="flex flex-col gap-2 rounded-md border p-2">
             <div className="flex gap-2">
@@ -86,6 +143,7 @@ export function PagamentoDaVenda({ formas, linhas, valores, desabilitado, onChan
               <Select
                 value={String(linha.condicao_id)}
                 onValueChange={(escolhida) => alterar(linha.chave, { condicao_id: Number(escolhida) })}
+                {...(eUltima ? { open: condicaoAberta, onOpenChange: setCondicaoAberta } : {})}
               >
                 <SelectTrigger aria-label={`Condição de ${forma.nome}`} className="h-10">
                   <SelectValue />
@@ -113,7 +171,7 @@ export function PagamentoDaVenda({ formas, linhas, valores, desabilitado, onChan
         );
       })}
       <Button type="button" variant="outline" size="sm" onClick={adicionar} disabled={formas.length === 0}>
-        <Plus aria-hidden /> Combinar com outra forma
+        <Plus aria-hidden /> Combinar com outra forma <Tecla id="combinarFormas" />
       </Button>
     </fieldset>
   );

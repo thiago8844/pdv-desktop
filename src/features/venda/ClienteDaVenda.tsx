@@ -13,6 +13,8 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useAtalho } from "@/features/atalhos/contexto";
+import { Tecla } from "@/features/atalhos/Tecla";
 import { buscarClientes, cadastrarCliente, mensagemDeErro, type ClienteDaVenda } from "@/lib/comandos";
 
 const MINIMO_DA_BUSCA = 3;
@@ -54,6 +56,9 @@ export function ClienteDaVendaCampo({ cliente, desabilitado, onChange }: Props) 
     onSuccess: (novo) => escolher({ tipo: "novo", ...novo }),
   });
 
+  // F4 também serve para trocar o cliente já escolhido.
+  useAtalho("cliente", () => setAberto(true), { ativo: !desabilitado });
+
   const escolher = (escolhido: ClienteDaVenda) => {
     onChange(escolhido);
     setAberto(false);
@@ -66,7 +71,9 @@ export function ClienteDaVendaCampo({ cliente, desabilitado, onChange }: Props) 
 
   return (
     <div className="flex flex-col gap-2">
-      <p className="text-sm font-medium">Cliente</p>
+      <p className="flex items-center justify-between text-sm font-medium">
+        Cliente <Tecla id="cliente" />
+      </p>
       {cliente ? (
         <div className="flex items-center justify-between gap-2 rounded-md border p-2">
           <div className="min-w-0">

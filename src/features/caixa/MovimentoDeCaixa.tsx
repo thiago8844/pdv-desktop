@@ -15,6 +15,8 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { useAtalho } from "@/features/atalhos/contexto";
+import { Tecla } from "@/features/atalhos/Tecla";
 import { mensagemDeErro, movimentarCaixa, type Movimento } from "@/lib/comandos";
 
 import { consultaDaFila, consultaDaAbertura, consultaDoResumo } from "./consultas";
@@ -48,6 +50,17 @@ export function MovimentoDeCaixa({ tipo }: { tipo: Movimento }) {
     },
   });
 
+  const mudar = (abrir: boolean) => {
+    if (registro.isPending) return;
+    if (abrir) {
+      setValor("");
+      setMotivo("");
+      registro.reset();
+    }
+    setAberto(abrir);
+  };
+  useAtalho(tipo, () => mudar(true), { ativo: permitido !== false });
+
   if (permitido === false) return null;
 
   const enviar = (evento: FormEvent) => {
@@ -58,18 +71,12 @@ export function MovimentoDeCaixa({ tipo }: { tipo: Movimento }) {
   return (
     <Dialog
       open={aberto}
-      onOpenChange={(abrir) => {
-        if (registro.isPending) return;
-        if (abrir) {
-          setValor("");
-          setMotivo("");
-          registro.reset();
-        }
-        setAberto(abrir);
-      }}
+      onOpenChange={mudar}
     >
       <DialogTrigger asChild>
-        <Button variant="outline">{texto.botao}</Button>
+        <Button variant="outline">
+          {texto.botao} <Tecla id={tipo} />
+        </Button>
       </DialogTrigger>
       <DialogContent showCloseButton={false}>
         <form onSubmit={enviar} className="flex flex-col gap-4" noValidate>

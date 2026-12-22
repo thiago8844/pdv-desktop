@@ -13,6 +13,8 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useAtalho } from "@/features/atalhos/contexto";
+import { Tecla } from "@/features/atalhos/Tecla";
 import { consultaDaFila } from "@/features/caixa/consultas";
 import {
   buscarClientes,
@@ -91,12 +93,14 @@ export function ClientesDoPdv() {
     }
   };
 
+  useAtalho("clientes", () => fechar(true));
+
   return (
     <Dialog open={aberto} onOpenChange={fechar}>
       <DialogTrigger asChild>
         <Button variant="outline">
           <Users aria-hidden />
-          Clientes
+          Clientes <Tecla id="clientes" />
         </Button>
       </DialogTrigger>
       <DialogContent className="max-h-[90vh] overflow-auto sm:max-w-2xl">

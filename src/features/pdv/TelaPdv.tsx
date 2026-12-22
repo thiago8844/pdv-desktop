@@ -9,6 +9,7 @@ import { MovimentoDeCaixa } from "@/features/caixa/MovimentoDeCaixa";
 import { consultaDoCaixa, consultaDaFila, consultaDoResumo } from "@/features/caixa/consultas";
 import { consultaDoCatalogo } from "@/features/catalogo/consultas";
 import { consultaDasFormas, consultaDosVendedores } from "@/features/venda/consultas";
+import { BarraDeAtalhos } from "@/features/atalhos/BarraDeAtalhos";
 import { ClientesDoPdv } from "@/features/clientes/ClientesDoPdv";
 import { VendasDoCaixa } from "@/features/venda/VendasDoCaixa";
 import { consultaDaSessao } from "@/features/login/consultas";
@@ -123,6 +124,7 @@ export function TelaPdv() {
         </div>
       </header>
       <TelaVenda />
+      <BarraDeAtalhos />
     </div>
   );
 }

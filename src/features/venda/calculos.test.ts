@@ -6,6 +6,8 @@ import {
   centavosDe,
   escalar,
   maisUm,
+  menosUm,
+  somarQuantidades,
   pagamentosDaVenda,
   subtotalDaLinha,
   totalDaVenda,
@@ -72,6 +74,15 @@ describe("venda", () => {
     expect(maisUm("1")).toBe("2");
     expect(maisUm("1,5")).toBe("2,5");
     expect(maisUm("")).toBe("1");
+    expect(somarQuantidades("3", "4")).toBe("7");
+    expect(somarQuantidades("0,5", "0,75")).toBe("1,25");
+    expect(somarQuantidades("abc", "2")).toBe("2");
+    expect(menosUm("3")).toBe("2");
+    expect(menosUm("2,5")).toBe("1,5");
+    // Não passa de 1: tirar o item da venda é outra ação.
+    expect(menosUm("1")).toBe("1");
+    expect(menosUm("0,5")).toBe("0,5");
+    expect(menosUm("abc")).toBe("abc");
   });
 });
 
