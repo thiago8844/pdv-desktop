@@ -159,6 +159,8 @@ export type ProdutoDoCatalogo = {
   estoque_inteiro: boolean;
   /** Texto decimal com até 5 casas; `null` quando o produto não tem preço. */
   preco: string | null;
+  /** Saldo de estoque informado pelo servidor na última sincronização. Só informativo. */
+  saldo: string | null;
 };
 
 /** `desconto`: reais ("5,00") ou percentual ("10%"); vazio é sem desconto. */

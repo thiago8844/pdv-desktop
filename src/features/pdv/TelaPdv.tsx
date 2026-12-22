@@ -56,6 +56,7 @@ export function TelaPdv() {
           void queryClient.invalidateQueries(consultaDoCatalogo);
           void queryClient.invalidateQueries(consultaDasFormas);
           void queryClient.invalidateQueries(consultaDosVendedores);
+          void queryClient.invalidateQueries({ queryKey: ["produtos"] });
         });
     void atualizar();
     const intervalo = window.setInterval(() => void atualizar(), INTERVALO_DO_CATALOGO_MS);

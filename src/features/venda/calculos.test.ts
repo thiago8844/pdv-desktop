@@ -22,6 +22,7 @@ const produto = (extra: Partial<ProdutoDoCatalogo> = {}): ProdutoDoCatalogo => (
   unidade: "JG",
   estoque_inteiro: true,
   preco: "45.90000",
+  saldo: null,
   ...extra,
 });
 const linha = (quantidade: string, extra: Partial<ProdutoDoCatalogo> = {}, preco = ""): Linha => ({

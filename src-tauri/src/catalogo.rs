@@ -113,3 +113,41 @@ fn reiniciar(banco: &Banco) -> Resultado<()> {
         transacao.commit()
     })
 }
+
+const CHAVE_SALDOS: &str = "saldos_calculado_em";
+const LIMITE_DE_SALDOS: u32 = 1000;
+
+/// Baixa os saldos de estoque (informativos) e troca os que estavam gravados. Só substitui depois de baixar tudo:
+/// uma queda no meio mantém o saldo anterior. Devolve quantos produtos têm saldo.
+pub async fn sincronizar_saldos(banco: &Banco, dispositivo: &mut Dispositivo<'_>) -> Resultado<i64> {
+    let api = &Api::nova(&ativacao::vinculo(banco)?.url)?;
+    let mut todos: Vec<(i64, String)> = Vec::new();
+    let mut apos: Option<i64> = None;
+    let mut calculado_em = None;
+
+    loop {
+        let pagina = dispositivo
+            .chamar(banco, api, |token| async move { api.saldos(&token, apos, LIMITE_DE_SALDOS).await })
+            .await?;
+        calculado_em = pagina.calculado_em.or(calculado_em);
+        todos.extend(pagina.saldos.into_iter().map(|saldo| (saldo.id, saldo.saldo)));
+        match pagina.proximo {
+            Some(proximo) if Some(proximo) != apos => apos = Some(proximo),
+            _ => break,
+        }
+    }
+
+    let quantidade = todos.len() as i64;
+    banco.com(|conexao| {
+        let transacao = conexao.transaction()?;
+        transacao.execute("DELETE FROM saldo", [])?;
+        for (id, saldo) in &todos {
+            transacao.execute("INSERT OR REPLACE INTO saldo (id, saldo) VALUES (?1, ?2)", (id, saldo))?;
+        }
+        transacao.commit()
+    })?;
+    if let Some(instante) = calculado_em {
+        banco.gravar(CHAVE_SALDOS, &instante)?;
+    }
+    Ok(quantidade)
+}

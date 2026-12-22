@@ -47,6 +47,15 @@ import { ClienteDaVendaCampo } from "./ClienteDaVenda";
 import { consultaDasFormas, consultaDosVendedores } from "./consultas";
 import { PagamentoDaVenda } from "./PagamentoDaVenda";
 
+/** Saldo do servidor ("19.00000") sem zeros que sobram: "19" ou "2,5". */
+const quantidadeEmTexto = (saldo: string) => Number(saldo).toLocaleString("pt-BR", { maximumFractionDigits: 3 });
+
+/** Aviso apenas informativo: quem decide se a venda cabe é o servidor. */
+const passaDoSaldo = (linha: Linha) => {
+  const quantidade = escalar(linha.quantidade, 3);
+  return linha.produto.saldo !== null && quantidade !== null && Number(quantidade) / 1000 > Number(linha.produto.saldo);
+};
+
 const dinheiro = (texto: string) => emReais(centavosDe(texto));
 
 // Venda no balcão: busca no catálogo local, carrinho e pagamento em uma ou mais formas, com troco sobre o dinheiro.
@@ -214,7 +223,12 @@ export function TelaVenda() {
                       {produto.nome}
                       <span className="ml-2 text-xs text-muted-foreground">{produto.codigo_barras ?? produto.codigo}</span>
                     </span>
-                    <span className="text-sm">{produto.preco ? dinheiro(produto.preco.slice(0, -3)) : "sem preço"}</span>
+                    <span className="text-right text-sm">
+                      {produto.preco ? dinheiro(produto.preco.slice(0, -3)) : "sem preço"}
+                      {produto.saldo !== null && (
+                        <span className="block text-xs text-muted-foreground">estoque {quantidadeEmTexto(produto.saldo)}</span>
+                      )}
+                    </span>
                   </button>
                 </li>
               ))}
@@ -250,6 +264,11 @@ export function TelaVenda() {
                     <TableCell>
                       {linha.produto.nome}
                       {linha.produto.unidade && <span className="ml-2 text-xs text-muted-foreground">{linha.produto.unidade}</span>}
+                      {passaDoSaldo(linha) && (
+                        <span className="block text-xs text-amber-700" role="status">
+                          Acima do saldo informado ({quantidadeEmTexto(linha.produto.saldo ?? "0")}). A venda segue, mas confira o estoque.
+                        </span>
+                      )}
                     </TableCell>
                     <TableCell>
                       <Input

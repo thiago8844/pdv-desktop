@@ -145,6 +145,14 @@ impl Servidor {
                     .collect();
                 (200, json!({"operacoes": resultados}))
             }
+            r if r.starts_with("GET /api/pdv/v1/estoque/saldos?limite=1000&apos=12") => (
+                200,
+                json!({"calculado_em": "2026-12-22T11:00:00-03:00", "saldos": [{"id": 31, "saldo": "-2.00000"}], "proximo": null}),
+            ),
+            r if r.starts_with("GET /api/pdv/v1/estoque/saldos") => (
+                200,
+                json!({"calculado_em": "2026-12-22T11:00:00-03:00", "saldos": [{"id": 12, "saldo": "19.00000"}], "proximo": 12}),
+            ),
             r if r.starts_with("GET /api/pdv/v1/clientes?busca=zul") => (
                 200,
                 json!({"clientes": [{"id": 5, "nome": "Zuleide", "documento": "123.456.789-09"}]}),
@@ -674,6 +682,11 @@ fn vende_em_dinheiro_refazendo_as_contas_e_enfileirando_no_formato_do_servidor()
             assert_eq!(achados[0].id, 12);
         }
         assert!(venda::buscar(&banco, "%").unwrap().is_empty());
+
+        // O saldo vem em páginas, só informa e fica ao lado do produto na busca.
+        assert_eq!(venda::buscar(&banco, "1001").unwrap()[0].saldo, None);
+        assert_eq!(catalogo::sincronizar_saldos(&banco, &mut dispositivo).await.unwrap(), 2);
+        assert_eq!(venda::buscar(&banco, "1001").unwrap()[0].saldo.as_deref(), Some("19.00000"));
         assert!(venda::buscar(&banco, "  ").unwrap().is_empty());
 
         let erro = |resultado: Resultado<venda::VendaRegistrada>| resultado.err().unwrap().codigo;

@@ -295,14 +295,11 @@ pub async fn sincronizar_catalogo(app: State<'_, Aplicacao>) -> Resultado<Situac
     em_segundo_plano(async move {
         let mut memoria = memoria.lock().await;
         let Memoria { token, .. } = &mut *memoria;
-        catalogo::sincronizar(
-            &banco,
-            &mut Dispositivo {
-                cofre: &CofreDoSistema,
-                token,
-            },
-        )
-        .await
+        let mut dispositivo = Dispositivo { cofre: &CofreDoSistema, token };
+        let situacao = catalogo::sincronizar(&banco, &mut dispositivo).await?;
+        // O saldo é só informativo: sem ele a venda segue, com o que já estava gravado.
+        let _ = catalogo::sincronizar_saldos(&banco, &mut dispositivo).await;
+        Ok(situacao)
     })
     .await
 }

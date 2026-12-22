@@ -123,6 +123,20 @@ pub struct Api {
     base: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct SaldoDeEstoque {
+    pub id: i64,
+    pub saldo: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PaginaDeSaldos {
+    pub calculado_em: Option<String>,
+    pub saldos: Vec<SaldoDeEstoque>,
+    /// Id para pedir a próxima página; `None` na última.
+    pub proximo: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClienteBuscado {
     pub id: i64,
@@ -304,6 +318,15 @@ impl Api {
         }
         let pedido = self.cliente.get(url).bearer_auth(token);
         self.enviar(pedido).await.map_err(|(erro, _)| erro)
+    }
+
+    /// Uma página dos saldos de estoque (até 1000 produtos), a partir do id `apos`.
+    pub async fn saldos(&self, token: &str, apos: Option<i64>, limite: u32) -> Resultado<PaginaDeSaldos> {
+        let mut url = format!("{}/estoque/saldos?limite={limite}", self.base);
+        if let Some(apos) = apos {
+            url.push_str(&format!("&apos={apos}"));
+        }
+        self.enviar(self.cliente.get(url).bearer_auth(token)).await.map_err(|(erro, _)| erro)
     }
 
     /// Clientes por nome ou documento (mínimo de 3 caracteres, até 20 resultados). Só com conexão.

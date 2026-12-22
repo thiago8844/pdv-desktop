@@ -29,6 +29,8 @@ pub struct Produto {
     pub estoque_inteiro: bool,
     /// Texto decimal do catálogo; `None` quando o produto não tem preço (só vende se o operador puder informar).
     pub preco: Option<String>,
+    /// Saldo de estoque informado pelo servidor na última sincronização. Só informativo; `None` sem estoque próprio.
+    pub saldo: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -188,6 +190,7 @@ fn produto_de(id: i64, dados: &Value) -> Produto {
         unidade: texto("unidade"),
         estoque_inteiro: dados["estoque_inteiro"].as_bool().unwrap_or(false),
         preco: texto("preco"),
+        saldo: None,
     }
 }
 
@@ -223,26 +226,30 @@ pub fn buscar(banco: &Banco, termo: &str) -> Resultado<Vec<Produto>> {
             .replace('_', "\\_")
     );
 
-    let linhas: Vec<(i64, String)> = banco.com(|conexao| {
+    let linhas: Vec<(i64, String, Option<String>)> = banco.com(|conexao| {
         let mut consulta = conexao.prepare(
-            "SELECT id, dados FROM catalogo
-             WHERE tipo = 'produto'
-               AND (json_extract(dados, '$.codigo_barras') = ?1
-                    OR json_extract(dados, '$.codigo') = ?1
-                    OR lower(json_extract(dados, '$.nome')) LIKE ?2 ESCAPE '\\')
-             ORDER BY (json_extract(dados, '$.codigo_barras') = ?1 OR json_extract(dados, '$.codigo') = ?1) DESC,
-                      lower(json_extract(dados, '$.nome'))
+            "SELECT c.id, c.dados, s.saldo FROM catalogo c LEFT JOIN saldo s ON s.id = c.id
+             WHERE c.tipo = 'produto'
+               AND (json_extract(c.dados, '$.codigo_barras') = ?1
+                    OR json_extract(c.dados, '$.codigo') = ?1
+                    OR lower(json_extract(c.dados, '$.nome')) LIKE ?2 ESCAPE '\\')
+             ORDER BY (json_extract(c.dados, '$.codigo_barras') = ?1 OR json_extract(c.dados, '$.codigo') = ?1) DESC,
+                      lower(json_extract(c.dados, '$.nome'))
              LIMIT ?3",
         )?;
         let linhas = consulta.query_map((termo, &parte, MAXIMO_DE_RESULTADOS), |linha| {
-            Ok((linha.get(0)?, linha.get(1)?))
+            Ok((linha.get(0)?, linha.get(1)?, linha.get(2)?))
         })?;
         linhas.collect()
     })?;
 
     linhas
         .into_iter()
-        .map(|(id, dados)| Ok(produto_de(id, &serde_json::from_str(&dados)?)))
+        .map(|(id, dados, saldo)| {
+            let mut produto = produto_de(id, &serde_json::from_str(&dados)?);
+            produto.saldo = saldo;
+            Ok(produto)
+        })
         .collect()
 }
 

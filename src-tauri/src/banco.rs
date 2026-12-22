@@ -22,6 +22,11 @@ const MIGRACOES: &[&str] = &[
         dados TEXT NOT NULL,
         PRIMARY KEY (tipo, id)
     ) STRICT;",
+    // Saldo de estoque informativo de GET /estoque/saldos: quem decide se a venda cabe é o servidor.
+    "CREATE TABLE saldo (
+        id INTEGER PRIMARY KEY,
+        saldo TEXT NOT NULL
+    ) STRICT;",
 ];
 
 pub struct Banco(Mutex<Connection>);
