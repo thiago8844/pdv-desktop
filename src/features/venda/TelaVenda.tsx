@@ -14,7 +14,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { consultaDaFila, consultaDoResumo } from "@/features/caixa/consultas";
+import { consultaDaFila, consultaDasVendasDoCaixa, consultaDoResumo } from "@/features/caixa/consultas";
 import {
   buscarProdutos,
   mensagemDeErro,
@@ -113,6 +113,7 @@ export function TelaVenda() {
       setEntregue("");
       void queryClient.invalidateQueries(consultaDaFila);
       void queryClient.invalidateQueries(consultaDoResumo);
+      void queryClient.invalidateQueries(consultaDasVendasDoCaixa);
     },
   });
 

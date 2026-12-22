@@ -925,6 +925,89 @@ fn identifica_o_cliente_buscando_no_servidor_ou_cadastrando_na_fila() {
 }
 
 #[test]
+fn cancela_venda_do_caixa_tirando_o_dinheiro_dela_da_gaveta_e_respeitando_quem_pode() {
+    use crate::{
+        api::Pessoa,
+        caixa, cancelamento, catalogo, fila,
+        sessao::entrar,
+        venda::{self, EntradaDeVenda, ItemDeEntrada, PagamentoDeEntrada},
+    };
+
+    let url = subir(Arc::new(Mutex::new(Servidor::default())));
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+
+    let venda_de = |forma_id, condicao_id| EntradaDeVenda {
+        itens: vec![ItemDeEntrada { id: 12, quantidade: "2".into(), valor_unitario: None }], // 91,80
+        pagamentos: vec![PagamentoDeEntrada { forma_id, condicao_id, valor: "91,80".into() }],
+        valor_entregue: None,
+        cliente: None,
+    };
+    let codigo = |resultado: Resultado<()>| resultado.err().unwrap().codigo;
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true).await.unwrap();
+        let mut dispositivo = Dispositivo { cofre: &cofre, token: &mut token };
+        atualizar(&banco, &mut dispositivo).await.unwrap();
+        let operador = entrar(&banco, &mut dispositivo, "maria@loja.com", "certa").await.unwrap().operador.operador.clone();
+        let outro = Pessoa { id: 8, nome: "João".into() };
+        catalogo::sincronizar(&banco, &mut dispositivo).await.unwrap();
+
+        assert_eq!(codigo(cancelamento::cancelar(&banco, &operador, true, true, "x", "erro")), "caixa_fechado");
+        caixa::abrir(&banco, &operador, "50", None).unwrap();
+
+        let em_dinheiro = venda::registrar(&banco, &operador, &venda_de(3, 8)).unwrap();
+        let no_pix = venda::registrar(&banco, &operador, &venda_de(5, 13)).unwrap();
+        let saldo = |banco: &Banco| caixa::resumo(banco).unwrap().unwrap().valores.unwrap();
+        assert_eq!((saldo(&banco).saldo.as_str(), saldo(&banco).quantidade_vendas), ("141.80", 2));
+
+        // Mais nova primeiro, com o que cada um pode cancelar: sem a permissão, nada; com ela, só as próprias vendas.
+        let listar = |pessoa: &Pessoa, admin, permissao| cancelamento::listar(&banco, pessoa, admin, permissao).unwrap();
+        let lista = listar(&operador, false, false);
+        assert_eq!(lista.iter().map(|v| v.numero_local).collect::<Vec<_>>(), [3, 2]);
+        assert_eq!((lista[0].total.as_str(), lista[0].formas.clone(), lista[1].formas.clone()), ("91.80", vec!["Pix".to_string()], vec!["Dinheiro".to_string()]));
+        assert!(lista.iter().all(|v| !v.pode_cancelar && !v.cancelada && !v.enviada));
+        assert!(listar(&operador, false, true).iter().all(|v| v.pode_cancelar));
+        assert!(listar(&outro, false, true).iter().all(|v| !v.pode_cancelar));
+        assert!(listar(&outro, true, false).iter().all(|v| v.pode_cancelar));
+
+        let cancelar = |pessoa: &Pessoa, admin, permissao, venda: &str, motivo: &str| cancelamento::cancelar(&banco, pessoa, admin, permissao, venda, motivo);
+        assert_eq!(codigo(cancelar(&operador, false, false, &em_dinheiro.operacao_id, "troca")), "sem_permissao_cancelar");
+        assert_eq!(codigo(cancelar(&outro, false, true, &em_dinheiro.operacao_id, "troca")), "sem_permissao_cancelar");
+        assert_eq!(codigo(cancelar(&operador, false, true, &em_dinheiro.operacao_id, "  ")), "motivo_obrigatorio");
+        assert_eq!(codigo(cancelar(&operador, false, true, &em_dinheiro.operacao_id, &"x".repeat(501))), "motivo_longo");
+        assert_eq!(codigo(cancelar(&operador, false, true, "inexistente", "troca")), "venda_inexistente");
+
+        // O operador cancela a própria venda; o dinheiro dela sai da gaveta e ela deixa de contar.
+        cancelar(&operador, false, true, &em_dinheiro.operacao_id, " cliente desistiu ").unwrap();
+        assert_eq!((saldo(&banco).saldo.as_str(), saldo(&banco).quantidade_vendas, saldo(&banco).vendas_em_dinheiro.as_str()), ("50.00", 1, "0.00"));
+        assert_eq!(codigo(cancelar(&outro, true, true, &em_dinheiro.operacao_id, "de novo")), "venda_ja_cancelada");
+        let lista = listar(&operador, false, true);
+        assert_eq!(lista.iter().map(|v| (v.numero_local, v.cancelada, v.pode_cancelar)).collect::<Vec<_>>(), [(3, false, true), (2, true, false)]);
+
+        // O cancelamento da venda no Pix não mexe na gaveta; quem administra cancela venda de outro.
+        cancelar(&outro, true, false, &no_pix.operacao_id, "erro de digitação").unwrap();
+        assert_eq!((saldo(&banco).saldo.as_str(), saldo(&banco).quantidade_vendas), ("50.00", 0));
+
+        // Na fila: preso ao caixa e à venda, com o motivo sem espaços sobrando.
+        let texto: String = banco
+            .com(|c| c.query_row("SELECT operacao FROM fila WHERE json_extract(operacao, '$.tipo') = 'venda.cancelar' ORDER BY sequencia LIMIT 1", [], |l| l.get(0)))
+            .unwrap();
+        let operacao: Value = serde_json::from_str(&texto).unwrap();
+        let caixa_id = caixa::atual(&banco).unwrap().unwrap().operacao_id;
+        assert_eq!(operacao["dados"], json!({"venda": em_dinheiro.operacao_id, "motivo": "cliente desistiu"}));
+        assert_eq!(operacao["depende_de"], json!([caixa_id, em_dinheiro.operacao_id]));
+        assert_eq!(operacao["caixa"], caixa_id.as_str());
+
+        // Tudo sai em ordem; depois do fechamento do caixa, nada mais se cancela aqui.
+        fila::enviar(&banco, &mut dispositivo).await.unwrap();
+        assert_eq!(fila::resumo(&banco).unwrap().pendentes, 0);
+        caixa::fechar(&banco, &operador, false, "50", None).unwrap();
+        assert_eq!(codigo(cancelar(&operador, true, true, &no_pix.operacao_id, "tarde")), "caixa_fechado");
+    });
+}
+
+#[test]
 fn sangria_suprimento_e_fechamento_fecham_o_saldo_da_gaveta() {
     use crate::{
         api::Pessoa,

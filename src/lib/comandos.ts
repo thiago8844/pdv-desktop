@@ -196,6 +196,20 @@ export type ClienteDaVenda = { nome: string; documento: string | null } & (
   | { tipo: "novo"; operacao_id: string }
 );
 
+export type VendaDoCaixa = {
+  operacao_id: string;
+  numero_local: number;
+  ocorrido_em: string;
+  total: string;
+  formas: string[];
+  /** O servidor já recebeu a venda. */
+  enviada: boolean;
+  cancelada: boolean;
+  pode_cancelar: boolean;
+};
+export const vendasDoCaixa = () => invoke<VendaDoCaixa[]>("vendas_do_caixa");
+export const cancelarVenda = (venda: string, motivo: string) => invoke<void>("cancelar_venda", { venda, motivo });
+
 export const buscarClientes = (termo: string) => invoke<ClienteBuscado[]>("buscar_clientes", { termo });
 export const cadastrarCliente = (nome: string, documento: string) =>
   invoke<ClienteNovo>("cadastrar_cliente", { nome, documento });

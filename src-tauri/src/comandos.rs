@@ -7,6 +7,7 @@ use tauri::{State, async_runtime::Mutex};
 use crate::caixa::{self, Abertura, CaixaAberto, Fechamento, Movimento, ResumoDoCaixa};
 use crate::catalogo::{self, Situacao};
 use crate::api::ClienteBuscado;
+use crate::cancelamento::{self, VendaDoCaixa};
 use crate::cliente::{self, ClienteNovo};
 use crate::venda::{self, EntradaDeVenda, Forma, Previa, Produto, VendaRegistrada};
 use crate::fila::{self, Resumo};
@@ -316,6 +317,35 @@ pub async fn buscar_produtos(app: State<'_, Aplicacao>, termo: String) -> Result
     let memoria = app.memoria.lock().await;
     sessao::exigir_logado(memoria.sessao.as_ref())?;
     venda::buscar(&app.banco, &termo)
+}
+
+/// Vendas do caixa aberto e o que o operador pode cancelar.
+#[tauri::command]
+pub async fn vendas_do_caixa(app: State<'_, Aplicacao>) -> Resultado<Vec<VendaDoCaixa>> {
+    let memoria = app.memoria.lock().await;
+    let aberta = sessao::exigir_logado(memoria.sessao.as_ref())?;
+    let permissoes = &aberta.operador.permissoes;
+    cancelamento::listar(&app.banco, &aberta.operador.operador, permissoes.administrador, permissoes.cancelar_venda)
+}
+
+/// Grava o cancelamento de uma venda do caixa aberto e tenta enviá-lo já.
+#[tauri::command]
+pub async fn cancelar_venda(app: State<'_, Aplicacao>, venda: String, motivo: String) -> Resultado<()> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let aberta = sessao::exigir_logado(memoria.sessao.as_ref())?;
+        let permissoes = &aberta.operador.permissoes;
+        let (administrador, pode_cancelar) = (permissoes.administrador, permissoes.cancelar_venda);
+        let operador = aberta.operador.operador.clone();
+        cancelamento::cancelar(&banco, &operador, administrador, pode_cancelar, &venda, &motivo)?;
+        let Memoria { token, .. } = &mut *memoria;
+        let _ = fila::enviar(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token }).await;
+        Ok(())
+    })
+    .await
 }
 
 /// Busca clientes no servidor. Sem conexão, o erro orienta a cadastrar o cliente.

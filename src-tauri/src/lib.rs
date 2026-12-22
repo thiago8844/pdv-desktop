@@ -2,6 +2,7 @@ mod api;
 mod ativacao;
 mod banco;
 mod caixa;
+mod cancelamento;
 mod catalogo;
 mod chave;
 mod cliente;
@@ -63,6 +64,8 @@ pub fn run() {
             comandos::formas_de_pagamento,
             comandos::previa_da_venda,
             comandos::buscar_clientes,
+            comandos::vendas_do_caixa,
+            comandos::cancelar_venda,
             comandos::cadastrar_cliente,
             comandos::registrar_venda,
             comandos::resumo_do_caixa,

@@ -34,4 +34,6 @@ Pagamento (`venda.rs`): a venda aceita uma ou mais formas do catálogo (dinheiro
 
 Cliente (`cliente.rs`, `ClienteDaVenda.tsx`): a busca (`GET /clientes`, mínimo de 3 caracteres) só funciona com conexão, porque o terminal não guarda cadastro de clientes. O cadastro mínimo (nome e CPF/CNPJ opcional) entra na fila como `cliente.registrar` e vale offline: a venda cita `cliente_operacao` e passa a depender dele em `depende_de`. `exigir_cliente` e `exigir_cliente_saldo_aberto` são conferidos no núcleo.
 
+Cancelamento (`cancelamento.rs`, `VendasDoCaixa.tsx`): só vendas do caixa aberto. Vira `venda.cancelar` (`venda` = id da operação da venda, `motivo`) preso ao caixa e à venda. Pode cancelar o administrador, ou o operador com a permissão `cancelar_venda` (que já embute `operador_pode_cancelar`) nas próprias vendas. A venda cancelada deixa de entrar no saldo da gaveta e na contagem de vendas. O servidor recusa (`conflito`) venda com nota fiscal ou alterada pelo web.
+
 Caixa: o saldo da gaveta é derivado da fila (abertura + vendas em dinheiro + suprimentos − sangrias, sem as operações recusadas) em `caixa.rs`; sangria, suprimento e fechamento viram `caixa.sangria`, `caixa.suprimento` e `caixa.fechar`, presos ao caixa aberto. Só quem abriu o caixa ou um administrador movimenta e fecha, como no servidor. As contas em inteiros ficam em `dinheiro.rs`.

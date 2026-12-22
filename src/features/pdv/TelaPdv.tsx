@@ -9,6 +9,7 @@ import { MovimentoDeCaixa } from "@/features/caixa/MovimentoDeCaixa";
 import { consultaDoCaixa, consultaDaFila, consultaDoResumo } from "@/features/caixa/consultas";
 import { consultaDoCatalogo } from "@/features/catalogo/consultas";
 import { consultaDasFormas } from "@/features/venda/consultas";
+import { VendasDoCaixa } from "@/features/venda/VendasDoCaixa";
 import { consultaDaSessao } from "@/features/login/consultas";
 import { consultaDoTerminal } from "@/features/terminal/consultas";
 import { TelaVenda } from "@/features/venda/TelaVenda";
@@ -98,6 +99,7 @@ export function TelaPdv() {
         <div className="flex items-center gap-4">
           {caixa && (
             <>
+              <VendasDoCaixa />
               <MovimentoDeCaixa tipo="sangria" />
               <MovimentoDeCaixa tipo="suprimento" />
               <FecharCaixa />

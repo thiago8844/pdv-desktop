@@ -231,13 +231,19 @@ fn totais(banco: &Banco, caixa: &CaixaAberto) -> Resultado<Totais> {
         sangrias: 0,
         quantidade_vendas: 0,
     };
-    for texto in operacoes {
-        let operacao: serde_json::Value = serde_json::from_str(&texto)?;
+    let operacoes = operacoes
+        .iter()
+        .map(|texto| serde_json::from_str::<serde_json::Value>(texto))
+        .collect::<Result<Vec<_>, _>>()?;
+    // Venda cancelada deixa de contar: o servidor devolve o dinheiro dela à gaveta.
+    let canceladas = crate::cancelamento::canceladas(&operacoes);
+    for operacao in operacoes {
         let dados = &operacao["dados"];
         let valor = |campo: &str| dados[campo].as_str().and_then(|t| escalado(t, 2)).unwrap_or(0);
         match operacao["tipo"].as_str() {
             Some("caixa.suprimento") => totais.suprimentos += valor("valor"),
             Some("caixa.sangria") => totais.sangrias += valor("valor"),
+            Some("venda.registrar") if operacao["id"].as_str().is_some_and(|id| canceladas.contains(id)) => {}
             Some("venda.registrar") => {
                 totais.quantidade_vendas += 1;
                 for pagamento in dados["pagamentos"].as_array().into_iter().flatten() {
