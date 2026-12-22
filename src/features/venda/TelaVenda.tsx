@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { consultaDaAbertura, consultaDaFila, consultaDasVendasDoCaixa, consultaDoResumo } from "@/features/caixa/consultas";
 import { consultaDaSessao } from "@/features/login/consultas";
@@ -43,7 +44,7 @@ import {
   type LinhaDePagamento,
 } from "./calculos";
 import { ClienteDaVendaCampo } from "./ClienteDaVenda";
-import { consultaDasFormas } from "./consultas";
+import { consultaDasFormas, consultaDosVendedores } from "./consultas";
 import { PagamentoDaVenda } from "./PagamentoDaVenda";
 
 const dinheiro = (texto: string) => emReais(centavosDe(texto));
@@ -54,17 +55,22 @@ export function TelaVenda() {
   const idBusca = useId();
   const idEntregue = useId();
   const idDesconto = useId();
+  const idVendedor = useId();
+  const idObservacao = useId();
   const campoDeBusca = useRef<HTMLInputElement>(null);
 
   const [termo, setTermo] = useState("");
   const [linhas, setLinhas] = useState<Linha[]>([]);
   const [formasEscolhidas, setFormasEscolhidas] = useState<LinhaDePagamento[]>([]);
   const [descontoDoTotal, setDescontoDoTotal] = useState("");
+  const [vendedor, setVendedor] = useState("nenhum");
+  const [observacao, setObservacao] = useState("");
   const [cliente, setCliente] = useState<ClienteDaVenda | null>(null);
   const [entregue, setEntregue] = useState("");
   const [recibo, setRecibo] = useState<VendaRegistrada | null>(null);
 
   const { data: formas = [] } = useQuery(consultaDasFormas);
+  const { data: vendedores = [] } = useQuery(consultaDosVendedores);
   // Começa sempre com uma forma (dinheiro, se houver), também depois de cada venda.
   useEffect(() => {
     const inicial = formas.find((forma) => forma.tipo === "DINHEIRO") ?? formas[0];
@@ -131,6 +137,8 @@ export function TelaVenda() {
         pagamentos: pagamentos ?? [],
         valorEntregue: emDinheiro > 0n ? entregue : null,
         desconto,
+        vendedorId: vendedor === "nenhum" ? null : Number(vendedor),
+        observacao: observacao.trim() || null,
         cliente,
       }),
     onSuccess: (registrada) => {
@@ -139,6 +147,8 @@ export function TelaVenda() {
       setFormasEscolhidas([]);
       setCliente(null);
       setDescontoDoTotal("");
+      setVendedor("nenhum");
+      setObservacao("");
       setEntregue("");
       void queryClient.invalidateQueries(consultaDaFila);
       void queryClient.invalidateQueries(consultaDoResumo);
@@ -340,7 +350,35 @@ export function TelaVenda() {
               {mensagemDeErro(erroDosTotais)}
             </p>
           )}
+          {vendedores.length > 0 && (
+            <div className="flex flex-col gap-1">
+              <Label htmlFor={idVendedor}>Vendedor</Label>
+              <Select value={vendedor} onValueChange={setVendedor} disabled={venda.isPending}>
+                <SelectTrigger id={idVendedor} aria-label="Vendedor" className="h-10">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="nenhum">Sem vendedor</SelectItem>
+                  {vendedores.map((opcao) => (
+                    <SelectItem key={opcao.id} value={String(opcao.id)}>
+                      {opcao.nome}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
           <ClienteDaVendaCampo cliente={cliente} desabilitado={venda.isPending} onChange={setCliente} />
+          <div className="flex flex-col gap-1">
+            <Label htmlFor={idObservacao}>Observação (opcional)</Label>
+            <Input
+              id={idObservacao}
+              maxLength={255}
+              value={observacao}
+              disabled={venda.isPending}
+              onChange={(evento) => setObservacao(evento.target.value)}
+            />
+          </div>
           <PagamentoDaVenda
             formas={formas}
             linhas={formasEscolhidas}
@@ -419,6 +457,8 @@ export function TelaVenda() {
               setFormasEscolhidas([]);
               setCliente(null);
               setDescontoDoTotal("");
+              setVendedor("nenhum");
+              setObservacao("");
               setEntregue("");
               venda.reset();
             }}

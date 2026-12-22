@@ -192,6 +192,8 @@ export type VendaRegistrada = {
 };
 
 export const buscarProdutos = (termo: string) => invoke<ProdutoDoCatalogo[]>("buscar_produtos", { termo });
+export type Vendedor = { id: number; nome: string };
+export const vendedoresDoCatalogo = () => invoke<Vendedor[]>("vendedores_do_catalogo");
 export const formasDePagamento = () => invoke<FormaDePagamento[]>("formas_de_pagamento");
 export const totaisDaVenda = (itens: ItemDaVenda[], desconto: string | null) =>
   invoke<TotaisDaVenda>("totais_da_venda", { itens, desconto });
@@ -228,16 +230,20 @@ export type VendaParaRegistrar = {
   pagamentos: PagamentoDaVenda[];
   valorEntregue: string | null;
   desconto: string | null;
+  vendedorId: number | null;
+  observacao: string | null;
   cliente: ClienteDaVenda | null;
 };
 
-export const registrarVenda = ({ itens, pagamentos, valorEntregue, desconto, cliente }: VendaParaRegistrar) =>
+export const registrarVenda = ({ itens, pagamentos, valorEntregue, desconto, vendedorId, observacao, cliente }: VendaParaRegistrar) =>
   invoke<VendaRegistrada>("registrar_venda", {
     entrada: {
       itens,
       pagamentos,
       valor_entregue: valorEntregue,
       desconto,
+      vendedor_id: vendedorId,
+      observacao,
       cliente: !cliente
         ? null
         : cliente.tipo === "existente"

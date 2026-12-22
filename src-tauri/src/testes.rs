@@ -654,6 +654,8 @@ fn vende_em_dinheiro_refazendo_as_contas_e_enfileirando_no_formato_do_servidor()
         pagamentos: vec![PagamentoDeEntrada { forma_id: 3, condicao_id: 8, valor: valor.into() }],
         valor_entregue: Some(entregue.into()),
         desconto: None,
+        vendedor_id: None,
+        observacao: None,
         cliente: None,
     };
 
@@ -744,6 +746,8 @@ fn combina_formas_de_pagamento_com_acrescimo_taxa_parcelas_em_aberto_e_troco_so_
         pagamentos,
         valor_entregue: entregue.map(str::to_string),
         desconto: None,
+        vendedor_id: None,
+        observacao: None,
         cliente: None,
     };
     let erro = |resultado: Resultado<venda::VendaRegistrada>| resultado.err().unwrap().codigo;
@@ -853,6 +857,8 @@ fn identifica_o_cliente_buscando_no_servidor_ou_cadastrando_na_fila() {
         pagamentos: vec![PagamentoDeEntrada { forma_id, condicao_id, valor: "91,80".into() }],
         valor_entregue: None,
         desconto: None,
+        vendedor_id: None,
+        observacao: None,
         cliente,
     };
     let erro = |resultado: Resultado<venda::VendaRegistrada>| resultado.err().unwrap().codigo;
@@ -945,6 +951,8 @@ fn cancela_venda_do_caixa_tirando_o_dinheiro_dela_da_gaveta_e_respeitando_quem_p
         pagamentos: vec![PagamentoDeEntrada { forma_id, condicao_id, valor: "91,80".into() }],
         valor_entregue: None,
         desconto: None,
+        vendedor_id: None,
+        observacao: None,
         cliente: None,
     };
     let codigo = |resultado: Resultado<()>| resultado.err().unwrap().codigo;
@@ -1029,6 +1037,8 @@ fn aplica_desconto_no_item_e_no_total_respeitando_os_limites_do_pdv_e_do_operado
         pagamentos: vec![PagamentoDeEntrada { forma_id: 3, condicao_id: 8, valor: valor.into() }],
         valor_entregue: None,
         desconto: total.map(str::to_string),
+        vendedor_id: None,
+        observacao: None,
         cliente: None,
     };
     let alcada = |maximo: &str| Alcada { aplicar_desconto: true, desconto_maximo: maximo.into() };
@@ -1089,6 +1099,56 @@ fn aplica_desconto_no_item_e_no_total_respeitando_os_limites_do_pdv_e_do_operado
 }
 
 #[test]
+fn grava_o_vendedor_do_catalogo_e_a_observacao_da_venda() {
+    use crate::{
+        caixa, catalogo,
+        sessao::entrar,
+        venda::{self, Alcada, EntradaDeVenda, ItemDeEntrada, PagamentoDeEntrada},
+    };
+
+    let url = subir(Arc::new(Mutex::new(Servidor::default())));
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+
+    let venda_de = |vendedor_id, observacao: Option<&str>| EntradaDeVenda {
+        itens: vec![ItemDeEntrada { id: 12, quantidade: "1".into(), valor_unitario: None, desconto: None }],
+        pagamentos: vec![PagamentoDeEntrada { forma_id: 3, condicao_id: 8, valor: "45,90".into() }],
+        valor_entregue: None,
+        desconto: None,
+        vendedor_id,
+        observacao: observacao.map(str::to_string),
+        cliente: None,
+    };
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true).await.unwrap();
+        let mut dispositivo = Dispositivo { cofre: &cofre, token: &mut token };
+        atualizar(&banco, &mut dispositivo).await.unwrap();
+        let operador = entrar(&banco, &mut dispositivo, "maria@loja.com", "certa").await.unwrap().operador.operador.clone();
+        catalogo::sincronizar(&banco, &mut dispositivo).await.unwrap();
+        caixa::abrir(&banco, &operador, "50", None).unwrap();
+
+        let vendedores = venda::vendedores(&banco).unwrap();
+        assert_eq!(vendedores.iter().map(|v| (v.id, v.nome.as_str())).collect::<Vec<_>>(), [(5, "Maria")]);
+
+        let codigo = |entrada| venda::registrar(&banco, &operador, &Alcada::default(), &entrada).err().unwrap().codigo;
+        assert_eq!(codigo(venda_de(Some(99), None)), "vendedor_inexistente");
+        assert_eq!(codigo(venda_de(None, Some(&"x".repeat(256)))), "observacao_longa");
+
+        let recibo = venda::registrar(&banco, &operador, &Alcada::default(), &venda_de(Some(5), Some("  entregar à tarde "))).unwrap();
+        let texto: String = banco.com(|c| c.query_row("SELECT operacao FROM fila WHERE id = ?1", [&recibo.operacao_id], |l| l.get(0))).unwrap();
+        let dados = &serde_json::from_str::<Value>(&texto).unwrap()["dados"];
+        assert_eq!((dados["vendedor_id"].as_i64(), dados["observacao"].as_str()), (Some(5), Some("entregar à tarde")));
+
+        // Em branco vira nulo, não texto vazio.
+        let sem = venda::registrar(&banco, &operador, &Alcada::default(), &venda_de(None, Some("   "))).unwrap();
+        let texto: String = banco.com(|c| c.query_row("SELECT operacao FROM fila WHERE id = ?1", [&sem.operacao_id], |l| l.get(0))).unwrap();
+        let dados = &serde_json::from_str::<Value>(&texto).unwrap()["dados"];
+        assert!(dados["vendedor_id"].is_null() && dados["observacao"].is_null());
+    });
+}
+
+#[test]
 fn sangria_suprimento_e_fechamento_fecham_o_saldo_da_gaveta() {
     use crate::{
         api::Pessoa,
@@ -1118,6 +1178,8 @@ fn sangria_suprimento_e_fechamento_fecham_o_saldo_da_gaveta() {
             pagamentos: vec![PagamentoDeEntrada { forma_id: 3, condicao_id: 8, valor: "91,80".into() }],
             valor_entregue: Some("100".into()),
             desconto: None,
+        vendedor_id: None,
+        observacao: None,
             cliente: None,
         };
         venda::registrar(&banco, &operador, &Alcada::default(), &venda).unwrap(); // 91,80 em dinheiro (o troco não fica na gaveta)

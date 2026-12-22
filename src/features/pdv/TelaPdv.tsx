@@ -8,7 +8,7 @@ import { FecharCaixa } from "@/features/caixa/FecharCaixa";
 import { MovimentoDeCaixa } from "@/features/caixa/MovimentoDeCaixa";
 import { consultaDoCaixa, consultaDaFila, consultaDoResumo } from "@/features/caixa/consultas";
 import { consultaDoCatalogo } from "@/features/catalogo/consultas";
-import { consultaDasFormas } from "@/features/venda/consultas";
+import { consultaDasFormas, consultaDosVendedores } from "@/features/venda/consultas";
 import { VendasDoCaixa } from "@/features/venda/VendasDoCaixa";
 import { consultaDaSessao } from "@/features/login/consultas";
 import { consultaDoTerminal } from "@/features/terminal/consultas";
@@ -55,6 +55,7 @@ export function TelaPdv() {
         .finally(() => {
           void queryClient.invalidateQueries(consultaDoCatalogo);
           void queryClient.invalidateQueries(consultaDasFormas);
+          void queryClient.invalidateQueries(consultaDosVendedores);
         });
     void atualizar();
     const intervalo = window.setInterval(() => void atualizar(), INTERVALO_DO_CATALOGO_MS);

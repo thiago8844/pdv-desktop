@@ -76,6 +76,11 @@ pub struct EntradaDeVenda {
     /// Desconto no total da venda: reais ("5,00") ou percentual ("10%") do que sobra depois dos descontos dos itens.
     #[serde(default)]
     pub desconto: Option<String>,
+    /// Vendedor do catálogo, para a comissão.
+    #[serde(default)]
+    pub vendedor_id: Option<i64>,
+    #[serde(default)]
+    pub observacao: Option<String>,
     #[serde(default)]
     pub cliente: Option<ClienteDeEntrada>,
 }
@@ -128,6 +133,28 @@ pub struct Previa {
     pub dinheiro: String,
     pub a_prazo: String,
 }
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Vendedor {
+    pub id: i64,
+    pub nome: String,
+}
+
+/// Vendedores do catálogo local, em ordem de nome.
+pub fn vendedores(banco: &Banco) -> Resultado<Vec<Vendedor>> {
+    banco.com(|conexao| {
+        let mut consulta = conexao.prepare(
+            "SELECT id, json_extract(dados, '$.nome') FROM catalogo WHERE tipo = 'vendedor' ORDER BY lower(json_extract(dados, '$.nome')), id",
+        )?;
+        consulta
+            .query_map([], |linha| {
+                Ok(Vendedor { id: linha.get(0)?, nome: linha.get::<_, Option<String>>(1)?.unwrap_or_default() })
+            })?
+            .collect()
+    })
+}
+
+const MAXIMO_DA_OBSERVACAO: usize = 255;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Condicao {
@@ -598,6 +625,15 @@ pub fn registrar(banco: &Banco, operador: &Pessoa, alcada: &Alcada, entrada: &En
         return Err(Erro::novo("cliente_obrigatorio", "Identifique o cliente: este PDV exige o cliente em toda venda."));
     }
     let (cliente_id, cliente_operacao) = cliente_da_venda(banco, entrada.cliente.as_ref())?;
+    if let Some(id) = entrada.vendedor_id {
+        if !vendedores(banco)?.iter().any(|vendedor| vendedor.id == id) {
+            return Err(Erro::novo("vendedor_inexistente", "O vendedor escolhido não está no catálogo."));
+        }
+    }
+    let observacao = entrada.observacao.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    if observacao.is_some_and(|texto| texto.chars().count() > MAXIMO_DA_OBSERVACAO) {
+        return Err(Erro::novo("observacao_longa", format!("A observação aceita até {MAXIMO_DA_OBSERVACAO} caracteres.")));
+    }
     let caixa = caixa::atual(banco)?;
     if configuracao.controlar_caixa && caixa.is_none() {
         return Err(Erro::novo("caixa_fechado", "Abra o caixa antes de vender."));
@@ -651,7 +687,7 @@ pub fn registrar(banco: &Banco, operador: &Pessoa, alcada: &Alcada, entrada: &En
     let acrescimos = cobrancas.total - cobrancas.base;
     let total = reais(itens.total + acrescimos);
     let dados = json!({
-        "cliente_id": cliente_id, "cliente_operacao": cliente_operacao, "vendedor_id": null, "observacao": null,
+        "cliente_id": cliente_id, "cliente_operacao": cliente_operacao, "vendedor_id": entrada.vendedor_id, "observacao": observacao,
         "valor_bruto": reais(itens.bruto), "valor": total,
         "valor_entregue": entregue.map(reais),
         "desconto_adicional": reais(itens.adicional), "acrescimo_adicional": "0",

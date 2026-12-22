@@ -9,7 +9,7 @@ use crate::catalogo::{self, Situacao};
 use crate::api::ClienteBuscado;
 use crate::cancelamento::{self, VendaDoCaixa};
 use crate::cliente::{self, ClienteNovo};
-use crate::venda::{self, Alcada, EntradaDeVenda, Forma, ItemDeEntrada, Previa, Produto, TotaisDosItens, VendaRegistrada};
+use crate::venda::{self, Alcada, EntradaDeVenda, Forma, ItemDeEntrada, Previa, Produto, TotaisDosItens, VendaRegistrada, Vendedor};
 use crate::fila::{self, Resumo};
 
 use crate::{
@@ -377,6 +377,14 @@ pub async fn formas_de_pagamento(app: State<'_, Aplicacao>) -> Resultado<Vec<For
     let memoria = app.memoria.lock().await;
     sessao::exigir_logado(memoria.sessao.as_ref())?;
     venda::formas(&app.banco)
+}
+
+/// Vendedores do catálogo local.
+#[tauri::command]
+pub async fn vendedores_do_catalogo(app: State<'_, Aplicacao>) -> Resultado<Vec<Vendedor>> {
+    let memoria = app.memoria.lock().await;
+    sessao::exigir_logado(memoria.sessao.as_ref())?;
+    venda::vendedores(&app.banco)
 }
 
 fn alcada_de(aberta: &SessaoAberta) -> Alcada {
