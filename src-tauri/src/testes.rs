@@ -703,3 +703,82 @@ fn vende_em_dinheiro_refazendo_as_contas_e_enfileirando_no_formato_do_servidor()
         assert_eq!(fila::resumo(&banco).unwrap().pendentes, 0);
     });
 }
+
+#[test]
+fn sangria_suprimento_e_fechamento_fecham_o_saldo_da_gaveta() {
+    use crate::{
+        api::Pessoa,
+        caixa::{self, Movimento},
+        catalogo, fila,
+        sessao::entrar,
+        venda::{self, EntradaDeVenda, ItemDeEntrada},
+    };
+
+    let url = subir(Arc::new(Mutex::new(Servidor::default())));
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true).await.unwrap();
+        let mut dispositivo = Dispositivo { cofre: &cofre, token: &mut token };
+        atualizar(&banco, &mut dispositivo).await.unwrap();
+        let operador = entrar(&banco, &mut dispositivo, "maria@loja.com", "certa").await.unwrap().operador.operador.clone();
+        catalogo::sincronizar(&banco, &mut dispositivo).await.unwrap();
+
+        let codigo = |resultado: Resultado<()>| resultado.err().unwrap().codigo;
+        assert_eq!(codigo(caixa::movimentar(&banco, &operador, false, Movimento::Suprimento, "10", Some("troco"))), "caixa_fechado");
+
+        caixa::abrir(&banco, &operador, "50", None).unwrap();
+        let venda = EntradaDeVenda {
+            itens: vec![ItemDeEntrada { id: 12, quantidade: "2".into(), valor_unitario: None }],
+            valor_entregue: "100".into(),
+        };
+        venda::registrar(&banco, &operador, &venda).unwrap(); // 91,80 em dinheiro (o troco não fica na gaveta)
+
+        let saldo = |banco: &Banco| caixa::resumo(banco).unwrap().unwrap().valores.unwrap().saldo;
+        assert_eq!(saldo(&banco), "141.80");
+
+        // Regras de quem pode e do que é exigido.
+        let outra = Pessoa { id: 8, nome: "João".into() };
+        assert_eq!(codigo(caixa::movimentar(&banco, &outra, false, Movimento::Suprimento, "10", Some("x"))), "caixa_de_outro_operador");
+        assert_eq!(codigo(caixa::movimentar(&banco, &operador, false, Movimento::Suprimento, "10", Some("  "))), "motivo_obrigatorio");
+        assert_eq!(codigo(caixa::movimentar(&banco, &operador, false, Movimento::Suprimento, "0", Some("x"))), "valor_invalido");
+        assert_eq!(codigo(caixa::movimentar(&banco, &operador, false, Movimento::Sangria, "141,81", Some("cofre"))), "sangria_maior_que_saldo");
+        assert_eq!(fila::resumo(&banco).unwrap().pendentes, 2); // só a abertura e a venda
+
+        caixa::movimentar(&banco, &operador, false, Movimento::Suprimento, "20", Some("troco")).unwrap();
+        caixa::movimentar(&banco, &outra, true, Movimento::Sangria, "30,50", Some("cofre")).unwrap(); // administrador pode
+        assert_eq!(saldo(&banco), "131.30");
+
+        // Contou 130: falta de 1,30, que exige justificativa.
+        let erro = caixa::fechar(&banco, &operador, false, "130", None).err().unwrap();
+        assert_eq!(erro.codigo, "justificativa_obrigatoria");
+        assert!(caixa::atual(&banco).unwrap().is_some());
+        assert_eq!(codigo(caixa::fechar(&banco, &outra, false, "130", Some("x")).map(|_| ())), "caixa_de_outro_operador");
+
+        let fechamento = caixa::fechar(&banco, &operador, false, "130", Some("troco errado")).unwrap();
+        assert_eq!((fechamento.esperado.as_str(), fechamento.contado.as_str(), fechamento.diferenca.as_str()), ("131.30", "130.00", "-1.30"));
+        assert!(caixa::atual(&banco).unwrap().is_none());
+        assert!(caixa::resumo(&banco).unwrap().is_none());
+
+        // Tudo sai na ordem, preso ao caixa que foi aberto.
+        let tipos: Vec<(String, Value)> = banco
+            .com(|c| {
+                let mut q = c.prepare("SELECT operacao FROM fila ORDER BY sequencia")?;
+                q.query_map([], |l| l.get::<_, String>(0))?
+                    .map(|t| Ok::<_, rusqlite::Error>((String::new(), serde_json::from_str::<Value>(&t?).unwrap())))
+                    .collect()
+            })
+            .unwrap();
+        let nomes: Vec<&str> = tipos.iter().map(|(_, o)| o["tipo"].as_str().unwrap()).collect();
+        assert_eq!(nomes, ["caixa.abrir", "venda.registrar", "caixa.suprimento", "caixa.sangria", "caixa.fechar"]);
+        let abertura = tipos[0].1["id"].as_str().unwrap();
+        assert_eq!(tipos[4].1["caixa"], abertura);
+        assert_eq!(tipos[4].1["dados"], json!({"valor_contado": "130.00", "motivo": "troco errado"}));
+        assert_eq!(tipos[3].1["operador_id"], 8); // quem fez a sangria (o administrador)
+        assert_eq!(tipos[3].1["dados"], json!({"valor": "30.50", "motivo": "cofre"}));
+
+        fila::enviar(&banco, &mut dispositivo).await.unwrap();
+        assert_eq!(fila::resumo(&banco).unwrap().pendentes, 0);
+    });
+}

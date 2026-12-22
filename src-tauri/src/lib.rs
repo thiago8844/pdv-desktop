@@ -7,6 +7,7 @@ mod chave;
 mod cofre;
 mod comandos;
 mod configuracao;
+mod dinheiro;
 mod erro;
 mod fila;
 mod sessao;
@@ -59,6 +60,9 @@ pub fn run() {
             comandos::estado_do_catalogo,
             comandos::buscar_produtos,
             comandos::registrar_venda,
+            comandos::resumo_do_caixa,
+            comandos::movimentar_caixa,
+            comandos::fechar_caixa,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o PDV");

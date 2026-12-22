@@ -100,13 +100,41 @@ export type CaixaAberto = {
   servidor_caixa_id: number | null;
 };
 
-export type Abertura = { controlar_caixa: boolean; turnos_habilitados: boolean; turnos: Turno[] };
+export type Abertura = {
+  controlar_caixa: boolean;
+  turnos_habilitados: boolean;
+  turnos: Turno[];
+  permitir_sangria: boolean;
+  permitir_suprimento: boolean;
+  exigir_motivo_movimentacao: boolean;
+  conferencia_cega: boolean;
+  exigir_justificativa_diferenca: boolean;
+};
+
+export type ValoresDoCaixa = {
+  abertura: string;
+  vendas_em_dinheiro: string;
+  suprimentos: string;
+  sangrias: string;
+  quantidade_vendas: number;
+  /** Dinheiro que deveria estar na gaveta. */
+  saldo: string;
+};
+/** `valores` é `null` na conferência cega. */
+export type ResumoDoCaixa = { valores: ValoresDoCaixa | null; acima_do_limite: boolean };
+export type Fechamento = { esperado: string; contado: string; diferenca: string };
+export type Movimento = "sangria" | "suprimento";
 
 export type ResumoDaFila = { pendentes: number; aviso: string | null };
 
 export const estadoDoCaixa = () => invoke<CaixaAberto | null>("estado_do_caixa");
 export const opcoesDeAbertura = () => invoke<Abertura>("opcoes_de_abertura");
 export const abrirCaixa = (valor: string, turno: string | null) => invoke<CaixaAberto>("abrir_caixa", { valor, turno });
+export const resumoDoCaixa = () => invoke<ResumoDoCaixa | null>("resumo_do_caixa");
+export const movimentarCaixa = (movimento: Movimento, valor: string, motivo: string) =>
+  invoke<void>("movimentar_caixa", { movimento, valor, motivo });
+export const fecharCaixa = (valorContado: string, motivo: string) =>
+  invoke<Fechamento>("fechar_caixa", { valorContado, motivo });
 export const sincronizarFila = () => invoke<ResumoDaFila>("sincronizar_fila");
 export const estadoDaFila = () => invoke<ResumoDaFila>("estado_da_fila");
 

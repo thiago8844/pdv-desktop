@@ -4,7 +4,9 @@ import { LogOut, Settings } from "lucide-react";
 import { useEffect } from "react";
 
 import { Button } from "@/components/ui/button";
-import { consultaDoCaixa, consultaDaFila } from "@/features/caixa/consultas";
+import { FecharCaixa } from "@/features/caixa/FecharCaixa";
+import { MovimentoDeCaixa } from "@/features/caixa/MovimentoDeCaixa";
+import { consultaDoCaixa, consultaDaFila, consultaDoResumo } from "@/features/caixa/consultas";
 import { consultaDoCatalogo } from "@/features/catalogo/consultas";
 import { consultaDaSessao } from "@/features/login/consultas";
 import { consultaDoTerminal } from "@/features/terminal/consultas";
@@ -34,6 +36,7 @@ export function TelaPdv() {
   const { data: caixa } = useQuery(consultaDoCaixa);
   const { data: fila } = useQuery(consultaDaFila);
   const { data: catalogo } = useQuery(consultaDoCatalogo);
+  const { data: resumo } = useQuery(consultaDoResumo);
 
   // Ao entrar no PDV, tenta enviar o que ficou na fila (sem conexão, não faz nada).
   useEffect(() => {
@@ -75,6 +78,11 @@ export function TelaPdv() {
             </p>
           )}
           {fila?.aviso && <p className="text-xs text-destructive">{fila.aviso}</p>}
+          {resumo?.acima_do_limite && (
+            <p className="text-xs text-amber-700" role="status">
+              O dinheiro do caixa passou do limite: faça uma sangria.
+            </p>
+          )}
           {catalogo && (
             <p className="text-xs text-muted-foreground" role="status">
               {catalogo.baixado
@@ -84,6 +92,13 @@ export function TelaPdv() {
           )}
         </div>
         <div className="flex items-center gap-4">
+          {caixa && (
+            <>
+              <MovimentoDeCaixa tipo="sangria" />
+              <MovimentoDeCaixa tipo="suprimento" />
+              <FecharCaixa />
+            </>
+          )}
           <p className="text-sm">{sessao?.operador.nome}</p>
           {sessao?.permissoes.configurar_pdv && (
             <Button variant="outline" onClick={() => navigate({ to: "/configuracoes" })}>

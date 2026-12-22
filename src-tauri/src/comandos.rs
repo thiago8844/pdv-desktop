@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use tauri::{State, async_runtime::Mutex};
 
-use crate::caixa::{self, Abertura, CaixaAberto};
+use crate::caixa::{self, Abertura, CaixaAberto, Fechamento, Movimento, ResumoDoCaixa};
 use crate::catalogo::{self, Situacao};
 use crate::venda::{self, EntradaDeVenda, Produto, VendaRegistrada};
 use crate::fila::{self, Resumo};
@@ -336,6 +336,56 @@ pub async fn registrar_venda(app: State<'_, Aplicacao>, entrada: EntradaDeVenda)
         )
         .await;
         Ok(registrada)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn resumo_do_caixa(app: State<'_, Aplicacao>) -> Resultado<Option<ResumoDoCaixa>> {
+    let memoria = app.memoria.lock().await;
+    sessao::exigir_logado(memoria.sessao.as_ref())?;
+    caixa::resumo(&app.banco)
+}
+
+#[tauri::command]
+pub async fn movimentar_caixa(
+    app: State<'_, Aplicacao>,
+    movimento: Movimento,
+    valor: String,
+    motivo: Option<String>,
+) -> Resultado<()> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let aberta = sessao::exigir_logado(memoria.sessao.as_ref())?;
+        let (operador, administrador) = (aberta.operador.operador.clone(), aberta.operador.permissoes.administrador);
+        caixa::movimentar(&banco, &operador, administrador, movimento, &valor, motivo.as_deref())?;
+        let Memoria { token, .. } = &mut *memoria;
+        let _ = fila::enviar(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token }).await;
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn fechar_caixa(
+    app: State<'_, Aplicacao>,
+    valor_contado: String,
+    motivo: Option<String>,
+) -> Resultado<Fechamento> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let aberta = sessao::exigir_logado(memoria.sessao.as_ref())?;
+        let (operador, administrador) = (aberta.operador.operador.clone(), aberta.operador.permissoes.administrador);
+        let fechamento = caixa::fechar(&banco, &operador, administrador, &valor_contado, motivo.as_deref())?;
+        let Memoria { token, .. } = &mut *memoria;
+        let _ = fila::enviar(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token }).await;
+        Ok(fechamento)
     })
     .await
 }

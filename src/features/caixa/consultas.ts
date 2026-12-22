@@ -1,6 +1,6 @@
 import { queryOptions } from "@tanstack/react-query";
 
-import { estadoDaFila, estadoDoCaixa, opcoesDeAbertura } from "@/lib/comandos";
+import { estadoDaFila, estadoDoCaixa, opcoesDeAbertura, resumoDoCaixa } from "@/lib/comandos";
 
 export const consultaDoCaixa = queryOptions({
   queryKey: ["caixa"],
@@ -16,4 +16,9 @@ export const consultaDaFila = queryOptions({
   queryKey: ["fila"],
   queryFn: estadoDaFila,
   refetchInterval: 15_000,
+});
+
+export const consultaDoResumo = queryOptions({
+  queryKey: ["resumo-do-caixa"],
+  queryFn: resumoDoCaixa,
 });
