@@ -128,3 +128,31 @@
     @apply font-sans;
     }
 }
+/* Comprovante de venda (80 mm): escondido na tela, é a única coisa que aparece ao imprimir. */
+.comprovante-impressao {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: 80mm auto;
+    margin: 4mm;
+  }
+  body > *:not(.comprovante-impressao) {
+    display: none !important;
+  }
+  .comprovante-impressao {
+    display: block;
+    width: 72mm;
+    font-family: ui-monospace, "Courier New", monospace;
+    font-size: 11px;
+    line-height: 1.35;
+    color: #000;
+    background: #fff;
+  }
+  .comprovante-impressao hr {
+    border: 0;
+    border-top: 1px dashed #000;
+    margin: 4px 0;
+  }
+}

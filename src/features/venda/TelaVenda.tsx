@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Loader2, Search, Trash2 } from "lucide-react";
+import { Loader2, Printer, Search, Trash2 } from "lucide-react";
 import { Fragment, useEffect, useId, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { consultaDaAbertura, consultaDaFila, consultaDasVendasDoCaixa, consultaDoResumo } from "@/features/caixa/consultas";
 import { consultaDaSessao } from "@/features/login/consultas";
+import { consultaDoTerminal } from "@/features/terminal/consultas";
 import {
   buscarProdutos,
   mensagemDeErro,
@@ -26,7 +27,6 @@ import {
   type ClienteDaVenda,
   type ItemDaVenda,
   type ProdutoDoCatalogo,
-  type VendaRegistrada,
 } from "@/lib/comandos";
 
 import {
@@ -44,6 +44,7 @@ import {
   type LinhaDePagamento,
 } from "./calculos";
 import { ClienteDaVendaCampo } from "./ClienteDaVenda";
+import { Comprovante, type ReciboDaVenda } from "./Comprovante";
 import { consultaDasFormas, consultaDosVendedores } from "./consultas";
 import { PagamentoDaVenda } from "./PagamentoDaVenda";
 
@@ -76,7 +77,7 @@ export function TelaVenda() {
   const [observacao, setObservacao] = useState("");
   const [cliente, setCliente] = useState<ClienteDaVenda | null>(null);
   const [entregue, setEntregue] = useState("");
-  const [recibo, setRecibo] = useState<VendaRegistrada | null>(null);
+  const [recibo, setRecibo] = useState<ReciboDaVenda | null>(null);
 
   const { data: formas = [] } = useQuery(consultaDasFormas);
   const { data: vendedores = [] } = useQuery(consultaDosVendedores);
@@ -107,6 +108,7 @@ export function TelaVenda() {
   // Desconto só aparece para quem pode: o PDV permite e o operador tem a permissão. O núcleo confere os limites.
   const { data: abertura } = useQuery(consultaDaAbertura);
   const { data: sessao } = useQuery(consultaDaSessao);
+  const { data: terminal } = useQuery(consultaDoTerminal);
   const comDesconto = abertura?.permitir_desconto === true && sessao?.permissoes.aplicar_desconto === true;
 
   // Quanto sobra para cobrir depois dos descontos: quem calcula é o núcleo.
@@ -151,7 +153,14 @@ export function TelaVenda() {
         cliente,
       }),
     onSuccess: (registrada) => {
-      setRecibo(registrada);
+      const empresa = terminal?.dados?.empresa;
+      setRecibo({
+        ...registrada,
+        cliente: cliente?.nome ?? null,
+        operador: sessao?.operador.nome ?? "",
+        empresa: empresa?.nome_fantasia ?? empresa?.razao_social ?? null,
+        documento: empresa?.cnpj ?? null,
+      });
       setLinhas([]);
       setFormasEscolhidas([]);
       setCliente(null);
@@ -164,6 +173,16 @@ export function TelaVenda() {
       void queryClient.invalidateQueries(consultaDasVendasDoCaixa);
     },
   });
+
+  // Comprovante: depois da venda, imprime sozinho ou espera o clique, conforme a configuração do PDV.
+  const imprimir = () => window.print();
+  const impressao = abertura?.comprovante ?? "DESATIVADO";
+  useEffect(() => {
+    if (recibo && impressao === "AUTOMATICA") {
+      const espera = window.setTimeout(imprimir, 150); // deixa o comprovante entrar na página
+      return () => window.clearTimeout(espera);
+    }
+  }, [recibo, impressao]);
 
   const adicionar = (produto: ProdutoDoCatalogo) => {
     setLinhas((atuais) =>
@@ -518,10 +537,16 @@ export function TelaVenda() {
             </dl>
           )}
           <DialogFooter>
+            {impressao !== "DESATIVADO" && (
+              <Button variant="outline" onClick={imprimir}>
+                <Printer aria-hidden /> {impressao === "AUTOMATICA" ? "Imprimir de novo" : "Imprimir comprovante"}
+              </Button>
+            )}
             <Button autoFocus onClick={fecharRecibo}>
               Nova venda
             </Button>
           </DialogFooter>
+          {recibo && impressao !== "DESATIVADO" && <Comprovante recibo={recibo} />}
         </DialogContent>
       </Dialog>
     </main>

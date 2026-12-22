@@ -36,4 +36,10 @@ Cliente (`cliente.rs`, `ClienteDaVenda.tsx`): a busca (`GET /clientes`, mínimo 
 
 Cancelamento (`cancelamento.rs`, `VendasDoCaixa.tsx`): só vendas do caixa aberto. Vira `venda.cancelar` (`venda` = id da operação da venda, `motivo`) preso ao caixa e à venda. Pode cancelar o administrador, ou o operador com a permissão `cancelar_venda` (que já embute `operador_pode_cancelar`) nas próprias vendas. A venda cancelada deixa de entrar no saldo da gaveta e na contagem de vendas. O servidor recusa (`conflito`) venda com nota fiscal ou alterada pelo web.
 
+Desconto, vendedor e observação: desconto por item e no total, em reais (`5,00`) ou percentual (`10%`); vale o menor limite entre o PDV (`desconto_maximo_percentual`) e o operador, e só com `permitir_desconto` e a permissão `aplicar_desconto`. A venda sai com `desconto` por item e `desconto_adicional`, e as formas de pagamento cobrem o que sobra (`totais_da_venda`). Vendedor vem do catálogo (`vendedor_id`) e a observação aceita até 255 caracteres.
+
+Saldo de estoque: `GET /estoque/saldos` é baixado junto do catálogo (tabela `saldo`) e só informa na busca e no carrinho; quem decide se a venda cabe é o servidor. A reserva de estoque (`POST /reservas-estoque`, modo "com conferência") não foi feita.
+
+Comprovante (`Comprovante.tsx`, `index.css`): 80 mm, sem valor fiscal, impresso pelo diálogo de impressão do sistema (`window.print`). `impressao.comprovante` manda: DESATIVADO, ao clicar, ou AUTOMATICA. Impressora térmica ESC/POS e gaveta não estão ligadas.
+
 Caixa: o saldo da gaveta é derivado da fila (abertura + vendas em dinheiro + suprimentos − sangrias, sem as operações recusadas) em `caixa.rs`; sangria, suprimento e fechamento viram `caixa.sangria`, `caixa.suprimento` e `caixa.fechar`, presos ao caixa aberto. Só quem abriu o caixa ou um administrador movimenta e fecha, como no servidor. As contas em inteiros ficam em `dinheiro.rs`.

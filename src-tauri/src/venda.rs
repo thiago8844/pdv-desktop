@@ -105,11 +105,33 @@ pub struct PagamentoRegistrado {
     pub a_prazo: bool,
 }
 
+/// Uma linha do comprovante: o que foi vendido, com os valores já refeitos.
+#[derive(Debug, Clone, Serialize)]
+pub struct ItemDoComprovante {
+    pub nome: String,
+    pub quantidade: String,
+    pub unidade: Option<String>,
+    pub valor_unitario: String,
+    pub desconto: String,
+    pub subtotal: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct VendaRegistrada {
     pub operacao_id: String,
     /// Número que o operador vê e o suporte usa para achar a venda antes de ela chegar ao servidor.
     pub numero_local: i64,
+    /// Quando a venda aconteceu, no formato da fila.
+    pub ocorrido_em: String,
+    pub itens: Vec<ItemDoComprovante>,
+    /// Soma dos itens antes dos descontos.
+    pub bruto: String,
+    /// Descontos dos itens mais o do total.
+    pub descontos: String,
+    /// Acréscimos das condições de pagamento.
+    pub acrescimos: String,
+    pub vendedor: Option<String>,
+    pub observacao: Option<String>,
     pub total: String,
     pub pagamentos: Vec<PagamentoRegistrado>,
     /// Só quando parte da venda é paga em dinheiro.
@@ -323,6 +345,7 @@ struct Itens {
     adicional: i64,
     /// Itens depois de todos os descontos.
     total: i64,
+    resumo: Vec<ItemDoComprovante>,
 }
 
 /// Lê um desconto em reais ("5,00") ou percentual ("10%") sobre `base` (centavos). Vazio é sem desconto.
@@ -363,6 +386,7 @@ fn conferir_itens(
     }
 
     let mut json = Vec::new();
+    let mut resumo = Vec::new();
     let mut total: i64 = 0;
     let mut descontos: i64 = 0;
     let mut bruto_e8: i128 = 0;
@@ -409,6 +433,14 @@ fn conferir_itens(
         bruto_e8 += produto_e8;
         descontos += desconto;
         total += subtotal;
+        resumo.push(ItemDoComprovante {
+            nome: produto.nome.clone(),
+            quantidade: format!("{}.{:03}", quantidade / 1000, quantidade % 1000),
+            unidade: produto.unidade.clone(),
+            valor_unitario: preco_texto.clone(),
+            desconto: reais(desconto),
+            subtotal: reais(subtotal),
+        });
         json.push(json!({
             "id": item.id,
             "quantidade": format!("{}.{:03}", quantidade / 1000, quantidade % 1000),
@@ -439,7 +471,7 @@ fn conferir_itens(
             ));
         }
     }
-    Ok(Itens { json, bruto, descontos, adicional, total: total - adicional })
+    Ok(Itens { json, bruto, descontos, adicional, total: total - adicional, resumo })
 }
 
 struct Cobranca {
@@ -713,9 +745,21 @@ pub fn registrar(banco: &Banco, operador: &Pessoa, alcada: &Alcada, entrada: &En
         cliente_operacao.as_deref().as_slice(),
     )?;
 
+    let ocorrido_em = Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string();
+    let vendedor = match entrada.vendedor_id {
+        Some(id) => vendedores(banco)?.into_iter().find(|vendedor| vendedor.id == id).map(|vendedor| vendedor.nome),
+        None => None,
+    };
     Ok(VendaRegistrada {
         operacao_id,
         numero_local,
+        ocorrido_em,
+        itens: itens.resumo,
+        bruto: reais(itens.bruto),
+        descontos: reais(itens.descontos),
+        acrescimos: reais(acrescimos),
+        vendedor,
+        observacao: observacao.map(str::to_string),
         total,
         pagamentos: cobrancas
             .lista

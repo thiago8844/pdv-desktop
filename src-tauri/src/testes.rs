@@ -1102,6 +1102,10 @@ fn aplica_desconto_no_item_e_no_total_respeitando_os_limites_do_pdv_e_do_operado
         // valor bruto intacto, e a gaveta recebe só o que foi pago.
         let recibo = venda::registrar(&banco, &operador, &alcada("15"), &completa).unwrap();
         assert_eq!(recibo.total, "80.00");
+        // O comprovante sai com os valores já refeitos pelo núcleo.
+        let linha = &recibo.itens[0];
+        assert_eq!((linha.nome.as_str(), linha.quantidade.as_str(), linha.valor_unitario.as_str(), linha.desconto.as_str(), linha.subtotal.as_str()), ("Jogo de copos", "2.000", "45.90000", "9.18", "82.62"));
+        assert_eq!((recibo.bruto.as_str(), recibo.descontos.as_str(), recibo.acrescimos.as_str()), ("91.80", "11.80", "0.00"));
         let texto: String = banco.com(|c| c.query_row("SELECT operacao FROM fila WHERE id = ?1", [&recibo.operacao_id], |l| l.get(0))).unwrap();
         let dados = &serde_json::from_str::<Value>(&texto).unwrap()["dados"];
         assert_eq!((dados["itens"][0]["desconto"].as_str(), dados["itens"][0]["subtotal"].as_str(), dados["itens"][0]["acrescimo"].as_bool()), (Some("9.18"), Some("82.62"), Some(false)));
@@ -1152,6 +1156,7 @@ fn grava_o_vendedor_do_catalogo_e_a_observacao_da_venda() {
         let texto: String = banco.com(|c| c.query_row("SELECT operacao FROM fila WHERE id = ?1", [&recibo.operacao_id], |l| l.get(0))).unwrap();
         let dados = &serde_json::from_str::<Value>(&texto).unwrap()["dados"];
         assert_eq!((dados["vendedor_id"].as_i64(), dados["observacao"].as_str()), (Some(5), Some("entregar à tarde")));
+        assert_eq!((recibo.vendedor.as_deref(), recibo.observacao.as_deref()), (Some("Maria"), Some("entregar à tarde")));
 
         // Em branco vira nulo, não texto vazio.
         let sem = venda::registrar(&banco, &operador, &Alcada::default(), &venda_de(None, Some("   "))).unwrap();

@@ -111,6 +111,7 @@ export type Abertura = {
   exigir_justificativa_diferenca: boolean;
   /** O PDV permite desconto (o operador ainda precisa da permissão dele). */
   permitir_desconto: boolean;
+  comprovante: Comprovante;
 };
 
 export type ValoresDoCaixa = {
@@ -182,10 +183,26 @@ export type PreviaDaVenda = {
   dinheiro: string;
   a_prazo: string;
 };
+export type ItemDoComprovante = {
+  nome: string;
+  quantidade: string;
+  unidade: string | null;
+  valor_unitario: string;
+  desconto: string;
+  subtotal: string;
+};
 export type PagamentoRegistrado = { forma: string; valor: string; parcelas: number; a_prazo: boolean };
 export type VendaRegistrada = {
   operacao_id: string;
   numero_local: number;
+  /** Instante da venda, no formato da fila (ISO com fuso). */
+  ocorrido_em: string;
+  itens: ItemDoComprovante[];
+  bruto: string;
+  descontos: string;
+  acrescimos: string;
+  vendedor: string | null;
+  observacao: string | null;
   total: string;
   pagamentos: PagamentoRegistrado[];
   /** Só quando parte da venda é paga em dinheiro. */

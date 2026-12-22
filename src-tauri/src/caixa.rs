@@ -42,6 +42,8 @@ pub struct Abertura {
     pub exigir_justificativa_diferenca: bool,
     /// O PDV permite desconto (o operador ainda precisa da permissão dele).
     pub permitir_desconto: bool,
+    /// Quando imprimir o comprovante da venda.
+    pub comprovante: configuracao::Comprovante,
 }
 
 pub fn atual(banco: &Banco) -> Resultado<Option<CaixaAberto>> {
@@ -61,6 +63,7 @@ pub fn opcoes_de_abertura(banco: &Banco) -> Resultado<Abertura> {
         conferencia_cega: operacao.conferencia_cega,
         exigir_justificativa_diferenca: operacao.exigir_justificativa_diferenca,
         permitir_desconto: operacao.permitir_desconto,
+        comprovante: configuracao.comprovante,
     })
 }
 
