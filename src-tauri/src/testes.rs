@@ -896,6 +896,10 @@ fn identifica_o_cliente_buscando_no_servidor_ou_cadastrando_na_fila() {
         let invalido = |nome: &str, doc: &str| cliente::cadastrar(&banco, &operador, nome, doc).err().unwrap().codigo;
         assert_eq!(invalido("  ", ""), "nome_invalido");
         assert_eq!(invalido("Ana", "123"), "documento_invalido");
+        // Dígitos verificadores errados e sequências repetidas não passam, nem de CPF nem de CNPJ.
+        for falso in ["123.456.789-00", "111.111.111-11", "12.345.678/0001-96", "00000000000000"] {
+            assert_eq!(invalido("Ana", falso), "documento_invalido", "{falso}");
+        }
         let ana = cliente::cadastrar(&banco, &operador, " Ana Lima ", "12345678909").unwrap();
         assert_eq!((ana.nome.as_str(), ana.documento.as_deref()), ("Ana Lima", Some("123.456.789-09")));
         let sem_documento = cliente::cadastrar(&banco, &operador, "Bruno", "").unwrap();
@@ -944,6 +948,49 @@ fn identifica_o_cliente_buscando_no_servidor_ou_cadastrando_na_fila() {
         fila::enviar(&banco, &mut dispositivo).await.unwrap();
         assert_eq!(fila::resumo(&banco).unwrap().pendentes, 0);
     });
+}
+
+#[test]
+fn lista_os_cadastros_de_cliente_com_a_situacao_de_cada_envio() {
+    use crate::{cliente, fila};
+
+    let banco = Banco::em_memoria().unwrap();
+    let operador = crate::api::Pessoa { id: 7, nome: "Maria".into() };
+    assert!(cliente::cadastros(&banco).unwrap().is_empty());
+
+    let ana = cliente::cadastrar(&banco, &operador, "Ana Lima", "123.456.789-09").unwrap();
+    let bruno = cliente::cadastrar(&banco, &operador, "Bruno", "").unwrap();
+    let carla = cliente::cadastrar(&banco, &operador, "Carla", "").unwrap();
+    // Uma operação de outro tipo não aparece na lista.
+    fila::enfileirar(&banco, "caixa.sangria", 7, json!({"valor": "1"})).unwrap();
+
+    let nomes = |lista: &[cliente::CadastroDeCliente]| lista.iter().map(|c| c.nome.clone()).collect::<Vec<_>>();
+    let lista = cliente::cadastros(&banco).unwrap();
+    assert_eq!(nomes(&lista), ["Carla", "Bruno", "Ana Lima"]);
+    assert!(lista.iter().all(|c| c.situacao == "pendente" && c.cliente_id.is_none() && c.mensagem.is_none()));
+    assert_eq!(lista[2].documento.as_deref(), Some("123.456.789-09"));
+    assert!(!lista[2].ocorrido_em.is_empty());
+
+    let marcar = |id: &str, situacao: &str, resposta: Value| {
+        banco
+            .com(|c| c.execute("UPDATE fila SET situacao = ?2, resposta = ?3 WHERE id = ?1", (id, situacao, resposta.to_string())))
+            .unwrap();
+    };
+    marcar(&ana.operacao_id, "confirmada", json!({"situacao": "confirmada", "servidor": {"cliente_id": 1381}, "erro": null}));
+    marcar(&bruno.operacao_id, "recusada", json!({"situacao": "rejeitada", "erro": {"mensagem": "O documento do cliente precisa ser um CPF ou CNPJ."}}));
+    // Conflito ou erro do servidor: continua na fila, mas já tem o motivo para mostrar.
+    marcar(&carla.operacao_id, "pendente", json!({"situacao": "conflito", "erro": {"mensagem": "Tente de novo mais tarde."}}));
+
+    let lista = cliente::cadastros(&banco).unwrap();
+    let situacoes = lista.iter().map(|c| (c.situacao, c.cliente_id, c.mensagem.as_deref())).collect::<Vec<_>>();
+    assert_eq!(
+        situacoes,
+        [
+            ("pendente", None, Some("Tente de novo mais tarde.")),
+            ("recusado", None, Some("O documento do cliente precisa ser um CPF ou CNPJ.")),
+            ("enviado", Some(1381), None),
+        ]
+    );
 }
 
 #[test]

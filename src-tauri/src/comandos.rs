@@ -8,7 +8,7 @@ use crate::caixa::{self, Abertura, CaixaAberto, Fechamento, Movimento, ResumoDoC
 use crate::catalogo::{self, Situacao};
 use crate::api::ClienteBuscado;
 use crate::cancelamento::{self, VendaDoCaixa};
-use crate::cliente::{self, ClienteNovo};
+use crate::cliente::{self, CadastroDeCliente, ClienteNovo};
 use crate::venda::{self, Alcada, EntradaDeVenda, Forma, ItemDeEntrada, Previa, Produto, TotaisDosItens, VendaRegistrada, Vendedor};
 use crate::fila::{self, Resumo};
 
@@ -366,6 +366,14 @@ pub async fn cadastrar_cliente(app: State<'_, Aplicacao>, nome: String, document
     let memoria = app.memoria.lock().await;
     let operador = &sessao::exigir_logado(memoria.sessao.as_ref())?.operador.operador;
     cliente::cadastrar(&app.banco, operador, &nome, &documento)
+}
+
+/// Cadastros de cliente feitos neste computador, com a situação de cada envio.
+#[tauri::command]
+pub async fn cadastros_de_clientes(app: State<'_, Aplicacao>) -> Resultado<Vec<CadastroDeCliente>> {
+    let memoria = app.memoria.lock().await;
+    sessao::exigir_logado(memoria.sessao.as_ref())?;
+    cliente::cadastros(&app.banco)
 }
 
 /// Formas de pagamento e condições que o balcão pode usar, do catálogo local.

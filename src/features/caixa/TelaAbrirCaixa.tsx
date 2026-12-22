@@ -10,6 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { ClientesDoPdv } from "@/features/clientes/ClientesDoPdv";
 import { consultaDaSessao } from "@/features/login/consultas";
 import { consultaDoTerminal } from "@/features/terminal/consultas";
 import { abrirCaixa, mensagemDeErro, sair } from "@/lib/comandos";
@@ -122,6 +123,10 @@ export function TelaAbrirCaixa() {
               Trocar usuário
             </Button>
           </form>
+          {/* Fora do formulário: cadastrar cliente não depende do caixa e não pode abri-lo sem querer. */}
+          <div className="mt-2 flex justify-center">
+            <ClientesDoPdv />
+          </div>
         </CardContent>
       </Card>
     </main>

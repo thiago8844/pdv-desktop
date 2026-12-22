@@ -69,6 +69,7 @@ pub fn run() {
             comandos::vendas_do_caixa,
             comandos::cancelar_venda,
             comandos::cadastrar_cliente,
+            comandos::cadastros_de_clientes,
             comandos::registrar_venda,
             comandos::resumo_do_caixa,
             comandos::movimentar_caixa,

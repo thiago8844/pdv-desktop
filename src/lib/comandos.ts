@@ -240,6 +240,17 @@ export type VendaDoCaixa = {
 export const vendasDoCaixa = () => invoke<VendaDoCaixa[]>("vendas_do_caixa");
 export const cancelarVenda = (venda: string, motivo: string) => invoke<void>("cancelar_venda", { venda, motivo });
 
+/** Cadastro de cliente feito neste computador e o que aconteceu com o envio. */
+export type CadastroDeCliente = {
+  operacao_id: string;
+  nome: string;
+  documento: string | null;
+  ocorrido_em: string;
+  situacao: "pendente" | "enviado" | "recusado";
+  cliente_id: number | null;
+  mensagem: string | null;
+};
+export const cadastrosDeClientes = () => invoke<CadastroDeCliente[]>("cadastros_de_clientes");
 export const buscarClientes = (termo: string) => invoke<ClienteBuscado[]>("buscar_clientes", { termo });
 export const cadastrarCliente = (nome: string, documento: string) =>
   invoke<ClienteNovo>("cadastrar_cliente", { nome, documento });

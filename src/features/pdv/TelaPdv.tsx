@@ -9,6 +9,7 @@ import { MovimentoDeCaixa } from "@/features/caixa/MovimentoDeCaixa";
 import { consultaDoCaixa, consultaDaFila, consultaDoResumo } from "@/features/caixa/consultas";
 import { consultaDoCatalogo } from "@/features/catalogo/consultas";
 import { consultaDasFormas, consultaDosVendedores } from "@/features/venda/consultas";
+import { ClientesDoPdv } from "@/features/clientes/ClientesDoPdv";
 import { VendasDoCaixa } from "@/features/venda/VendasDoCaixa";
 import { consultaDaSessao } from "@/features/login/consultas";
 import { consultaDoTerminal } from "@/features/terminal/consultas";
@@ -107,6 +108,7 @@ export function TelaPdv() {
               <FecharCaixa />
             </>
           )}
+          <ClientesDoPdv />
           <p className="text-sm">{sessao?.operador.nome}</p>
           {sessao?.permissoes.configurar_pdv && (
             <Button variant="outline" onClick={() => navigate({ to: "/configuracoes" })}>
