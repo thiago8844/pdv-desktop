@@ -63,6 +63,7 @@ pub fn run() {
             comandos::buscar_produtos,
             comandos::formas_de_pagamento,
             comandos::previa_da_venda,
+            comandos::totais_da_venda,
             comandos::buscar_clientes,
             comandos::vendas_do_caixa,
             comandos::cancelar_venda,

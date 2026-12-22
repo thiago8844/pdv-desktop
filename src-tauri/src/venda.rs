@@ -37,6 +37,24 @@ pub struct ItemDeEntrada {
     pub quantidade: String,
     /// Só vale quando o produto não tem preço ou o PDV permite alterar o preço.
     pub valor_unitario: Option<String>,
+    /// Desconto neste item: reais ("5,00") ou percentual ("10%").
+    #[serde(default)]
+    pub desconto: Option<String>,
+}
+
+/// O que o operador logado pode fazer com desconto: a permissão dele e o limite dele, que valem junto com os do PDV.
+#[derive(Debug, Clone)]
+pub struct Alcada {
+    pub aplicar_desconto: bool,
+    /// Percentual máximo, em texto ("10" ou "12.5").
+    pub desconto_maximo: String,
+}
+
+impl Default for Alcada {
+    /// Sem permissão de desconto.
+    fn default() -> Self {
+        Self { aplicar_desconto: false, desconto_maximo: "0".into() }
+    }
 }
 
 /// Uma forma de pagamento da venda. A venda pode combinar várias.
@@ -55,6 +73,9 @@ pub struct EntradaDeVenda {
     /// Dinheiro que o cliente entregou. Vazio quando recebe o valor exato, e sem uso se nada é pago em dinheiro.
     #[serde(default)]
     pub valor_entregue: Option<String>,
+    /// Desconto no total da venda: reais ("5,00") ou percentual ("10%") do que sobra depois dos descontos dos itens.
+    #[serde(default)]
+    pub desconto: Option<String>,
     #[serde(default)]
     pub cliente: Option<ClienteDeEntrada>,
 }
@@ -92,6 +113,11 @@ pub struct VendaRegistrada {
 /// Contas dos pagamentos para a tela mostrar enquanto o operador escolhe. Quem decide é `registrar`.
 #[derive(Debug, Clone, Serialize)]
 pub struct Previa {
+    /// Soma dos itens antes de qualquer desconto.
+    pub bruto: String,
+    /// Descontos dos itens mais o do total.
+    pub descontos: String,
+    /// O que os itens valem depois dos descontos: o que as formas de pagamento precisam cobrir.
     pub total_itens: String,
     pub acrescimos: String,
     /// O que o cliente paga: itens mais acréscimos.
@@ -255,12 +281,46 @@ pub fn formas(banco: &Banco) -> Resultado<Vec<Forma>> {
 
 struct Itens {
     json: Vec<Value>,
-    total: i64,
+    /// Soma de `quantidade × preço` antes dos descontos.
     bruto: i64,
+    /// Descontos dos itens mais o do total.
+    descontos: i64,
+    /// Desconto no total da venda (`desconto_adicional`).
+    adicional: i64,
+    /// Itens depois de todos os descontos.
+    total: i64,
+}
+
+/// Lê um desconto em reais ("5,00") ou percentual ("10%") sobre `base` (centavos). Vazio é sem desconto.
+fn desconto_de(texto: Option<&str>, base: i64, onde: &str) -> Resultado<i64> {
+    let Some(texto) = texto.map(str::trim).filter(|t| !t.is_empty()) else { return Ok(0) };
+    let invalido = || {
+        Erro::novo(
+            "desconto_invalido",
+            format!("Desconto inválido em {onde}. Use reais (5,00) ou percentual (10%)."),
+        )
+    };
+    let valor = match texto.strip_suffix('%') {
+        Some(percentual) => {
+            let percentual = escalado(percentual.trim(), 2).filter(|&p| p <= 10_000).ok_or_else(invalido)?;
+            dividir(base as i128 * percentual as i128, 10_000)
+        }
+        None => escalado(texto, 2).ok_or_else(invalido)?,
+    };
+    if valor > 0 && valor >= base {
+        return Err(Erro::novo("desconto_invalido", format!("O desconto de {onde} precisa ser menor que o valor.")));
+    }
+    Ok(valor)
 }
 
 /// Confere cada item contra o catálogo e as regras de preço, e refaz subtotal e total em centavos.
-fn conferir_itens(banco: &Banco, configuracao: &Operacao, entrada: &[ItemDeEntrada]) -> Resultado<Itens> {
+fn conferir_itens(
+    banco: &Banco,
+    configuracao: &Operacao,
+    alcada: &Alcada,
+    entrada: &[ItemDeEntrada],
+    desconto_do_total: Option<&str>,
+) -> Resultado<Itens> {
     if entrada.is_empty() {
         return Err(Erro::novo("carrinho_vazio", "Inclua ao menos um produto."));
     }
@@ -270,6 +330,7 @@ fn conferir_itens(banco: &Banco, configuracao: &Operacao, entrada: &[ItemDeEntra
 
     let mut json = Vec::new();
     let mut total: i64 = 0;
+    let mut descontos: i64 = 0;
     let mut bruto_e8: i128 = 0;
     let mut vistos = Vec::new();
 
@@ -308,14 +369,17 @@ fn conferir_itens(banco: &Banco, configuracao: &Operacao, entrada: &[ItemDeEntra
         let preco_texto = format!("{}.{:05}", preco / 100_000, preco % 100_000);
 
         let produto_e8 = quantidade as i128 * preco as i128;
-        let subtotal = dividir(produto_e8, 1_000_000);
+        let bruto_do_item = dividir(produto_e8, 1_000_000);
+        let desconto = desconto_de(item.desconto.as_deref(), bruto_do_item, nome)?;
+        let subtotal = bruto_do_item - desconto;
         bruto_e8 += produto_e8;
+        descontos += desconto;
         total += subtotal;
         json.push(json!({
             "id": item.id,
             "quantidade": format!("{}.{:03}", quantidade / 1000, quantidade % 1000),
             "valor_unitario": preco_texto,
-            "desconto": "0",
+            "desconto": reais(desconto),
             "acrescimo": false,
             "subtotal": reais(subtotal),
         }));
@@ -323,7 +387,25 @@ fn conferir_itens(banco: &Banco, configuracao: &Operacao, entrada: &[ItemDeEntra
     if total <= 0 {
         return Err(Erro::novo("total_zerado", "O total da venda precisa ser maior que zero."));
     }
-    Ok(Itens { json, total, bruto: dividir(bruto_e8, 1_000_000) })
+    let adicional = desconto_de(desconto_do_total, total, "toda a venda")?;
+    descontos += adicional;
+    let bruto = dividir(bruto_e8, 1_000_000);
+
+    // Os limites valem para o desconto todo (itens e total) sobre o valor bruto: o menor entre o PDV e o operador.
+    if descontos > 0 {
+        if !configuracao.permitir_desconto || !alcada.aplicar_desconto {
+            return Err(Erro::novo("desconto_proibido", "Você não pode dar desconto neste PDV."));
+        }
+        let limite = |texto: &str| escalado(texto, 2).unwrap_or(0);
+        let maximo = limite(&configuracao.desconto_maximo_percentual).min(limite(&alcada.desconto_maximo));
+        if descontos as i128 * 10_000 > maximo as i128 * bruto as i128 {
+            return Err(Erro::novo(
+                "desconto_acima_do_limite",
+                format!("O desconto passa do limite de {}%.", reais(maximo).replace('.', ",")),
+            ));
+        }
+    }
+    Ok(Itens { json, bruto, descontos, adicional, total: total - adicional })
 }
 
 struct Cobranca {
@@ -441,12 +523,33 @@ fn cobrar_todas(banco: &Banco, pagamentos: &[PagamentoDeEntrada]) -> Resultado<C
     })
 }
 
-/// Total com acréscimos, o que falta cobrir e a parte em dinheiro, para a tela acompanhar a escolha das formas.
-pub fn previa(banco: &Banco, entrada: &EntradaDeVenda) -> Resultado<Previa> {
+/// Valor bruto, descontos e o que sobra para cobrir, antes de escolher as formas de pagamento.
+#[derive(Debug, Clone, Serialize)]
+pub struct TotaisDosItens {
+    pub bruto: String,
+    pub descontos: String,
+    pub liquido: String,
+}
+
+pub fn totais_dos_itens(
+    banco: &Banco,
+    alcada: &Alcada,
+    itens: &[ItemDeEntrada],
+    desconto: Option<&str>,
+) -> Resultado<TotaisDosItens> {
     let configuracao = configuracao::ler(banco)?.operacao;
-    let itens = conferir_itens(banco, &configuracao, &entrada.itens)?;
+    let itens = conferir_itens(banco, &configuracao, alcada, itens, desconto)?;
+    Ok(TotaisDosItens { bruto: reais(itens.bruto), descontos: reais(itens.descontos), liquido: reais(itens.total) })
+}
+
+/// Total com acréscimos, o que falta cobrir e a parte em dinheiro, para a tela acompanhar a escolha das formas.
+pub fn previa(banco: &Banco, alcada: &Alcada, entrada: &EntradaDeVenda) -> Resultado<Previa> {
+    let configuracao = configuracao::ler(banco)?.operacao;
+    let itens = conferir_itens(banco, &configuracao, alcada, &entrada.itens, entrada.desconto.as_deref())?;
     let cobrancas = cobrar_todas(banco, &entrada.pagamentos)?;
     Ok(Previa {
+        bruto: reais(itens.bruto),
+        descontos: reais(itens.descontos),
         total_itens: reais(itens.total),
         acrescimos: reais(cobrancas.total - cobrancas.base),
         total: reais(itens.total + cobrancas.total - cobrancas.base),
@@ -488,7 +591,7 @@ fn cliente_da_venda(banco: &Banco, cliente: Option<&ClienteDeEntrada>) -> Result
 }
 
 /// Registra a venda: confere tudo, grava na fila numa só operação e devolve o recibo.
-pub fn registrar(banco: &Banco, operador: &Pessoa, entrada: &EntradaDeVenda) -> Resultado<VendaRegistrada> {
+pub fn registrar(banco: &Banco, operador: &Pessoa, alcada: &Alcada, entrada: &EntradaDeVenda) -> Resultado<VendaRegistrada> {
     let configuracao = configuracao::ler(banco)?.operacao;
 
     if configuracao.exigir_cliente && entrada.cliente.is_none() {
@@ -499,7 +602,7 @@ pub fn registrar(banco: &Banco, operador: &Pessoa, entrada: &EntradaDeVenda) -> 
     if configuracao.controlar_caixa && caixa.is_none() {
         return Err(Erro::novo("caixa_fechado", "Abra o caixa antes de vender."));
     }
-    let itens = conferir_itens(banco, &configuracao, &entrada.itens)?;
+    let itens = conferir_itens(banco, &configuracao, alcada, &entrada.itens, entrada.desconto.as_deref())?;
     let cobrancas = cobrar_todas(banco, &entrada.pagamentos)?;
 
     if cobrancas.base != itens.total {
@@ -551,7 +654,7 @@ pub fn registrar(banco: &Banco, operador: &Pessoa, entrada: &EntradaDeVenda) -> 
         "cliente_id": cliente_id, "cliente_operacao": cliente_operacao, "vendedor_id": null, "observacao": null,
         "valor_bruto": reais(itens.bruto), "valor": total,
         "valor_entregue": entregue.map(reais),
-        "desconto_adicional": "0", "acrescimo_adicional": "0",
+        "desconto_adicional": reais(itens.adicional), "acrescimo_adicional": "0",
         "itens": itens.json,
         "pagamentos": cobrancas.lista.iter().map(|c| c.json.clone()).collect::<Vec<_>>(),
     });

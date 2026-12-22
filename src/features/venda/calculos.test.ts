@@ -28,6 +28,7 @@ const linha = (quantidade: string, extra: Partial<ProdutoDoCatalogo> = {}, preco
   produto: produto(extra),
   quantidade,
   preco,
+  desconto: "",
 });
 
 describe("escalar", () => {

@@ -8,6 +8,8 @@ export type Linha = {
   quantidade: string;
   /** Preço digitado, usado só quando o produto não tem preço no catálogo. */
   preco: string;
+  /** Desconto digitado no item: reais ("5,00") ou percentual ("10%"). */
+  desconto: string;
 };
 
 /** Lê um decimal não negativo (vírgula ou ponto) multiplicado por 10^casas. `null` se não for válido. */

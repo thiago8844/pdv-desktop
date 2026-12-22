@@ -109,6 +109,8 @@ export type Abertura = {
   exigir_motivo_movimentacao: boolean;
   conferencia_cega: boolean;
   exigir_justificativa_diferenca: boolean;
+  /** O PDV permite desconto (o operador ainda precisa da permissão dele). */
+  permitir_desconto: boolean;
 };
 
 export type ValoresDoCaixa = {
@@ -159,12 +161,17 @@ export type ProdutoDoCatalogo = {
   preco: string | null;
 };
 
-export type ItemDaVenda = { id: number; quantidade: string; valor_unitario: string | null };
+/** `desconto`: reais ("5,00") ou percentual ("10%"); vazio é sem desconto. */
+export type ItemDaVenda = { id: number; quantidade: string; valor_unitario: string | null; desconto: string | null };
 export type PagamentoDaVenda = { forma_id: number; condicao_id: number; valor: string };
 export type Condicao = { id: number; grupo: string; parcelas: number; taxa: string; acrescimo: string };
 export type FormaDePagamento = { id: number; nome: string; tipo: string; condicoes: Condicao[] };
 /** Contas do núcleo enquanto o operador escolhe as formas. Valores em reais com ponto ("12.30"). */
+export type TotaisDaVenda = { bruto: string; descontos: string; liquido: string };
 export type PreviaDaVenda = {
+  bruto: string;
+  descontos: string;
+  /** Os itens depois dos descontos: o que as formas de pagamento precisam cobrir. */
   total_itens: string;
   acrescimos: string;
   total: string;
@@ -186,8 +193,10 @@ export type VendaRegistrada = {
 
 export const buscarProdutos = (termo: string) => invoke<ProdutoDoCatalogo[]>("buscar_produtos", { termo });
 export const formasDePagamento = () => invoke<FormaDePagamento[]>("formas_de_pagamento");
-export const previaDaVenda = (itens: ItemDaVenda[], pagamentos: PagamentoDaVenda[]) =>
-  invoke<PreviaDaVenda>("previa_da_venda", { entrada: { itens, pagamentos } });
+export const totaisDaVenda = (itens: ItemDaVenda[], desconto: string | null) =>
+  invoke<TotaisDaVenda>("totais_da_venda", { itens, desconto });
+export const previaDaVenda = (itens: ItemDaVenda[], pagamentos: PagamentoDaVenda[], desconto: string | null) =>
+  invoke<PreviaDaVenda>("previa_da_venda", { entrada: { itens, pagamentos, desconto } });
 export type ClienteBuscado = { id: number; nome: string; documento: string | null };
 export type ClienteNovo = { operacao_id: string; nome: string; documento: string | null };
 /** Quem compra: um cliente do servidor, ou um cadastrado aqui e ainda na fila de envio. */
@@ -214,17 +223,21 @@ export const buscarClientes = (termo: string) => invoke<ClienteBuscado[]>("busca
 export const cadastrarCliente = (nome: string, documento: string) =>
   invoke<ClienteNovo>("cadastrar_cliente", { nome, documento });
 
-export const registrarVenda = (
-  itens: ItemDaVenda[],
-  pagamentos: PagamentoDaVenda[],
-  valorEntregue: string | null,
-  cliente: ClienteDaVenda | null,
-) =>
+export type VendaParaRegistrar = {
+  itens: ItemDaVenda[];
+  pagamentos: PagamentoDaVenda[];
+  valorEntregue: string | null;
+  desconto: string | null;
+  cliente: ClienteDaVenda | null;
+};
+
+export const registrarVenda = ({ itens, pagamentos, valorEntregue, desconto, cliente }: VendaParaRegistrar) =>
   invoke<VendaRegistrada>("registrar_venda", {
     entrada: {
       itens,
       pagamentos,
       valor_entregue: valorEntregue,
+      desconto,
       cliente: !cliente
         ? null
         : cliente.tipo === "existente"

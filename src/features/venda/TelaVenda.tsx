@@ -14,12 +14,14 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { consultaDaFila, consultaDasVendasDoCaixa, consultaDoResumo } from "@/features/caixa/consultas";
+import { consultaDaAbertura, consultaDaFila, consultaDasVendasDoCaixa, consultaDoResumo } from "@/features/caixa/consultas";
+import { consultaDaSessao } from "@/features/login/consultas";
 import {
   buscarProdutos,
   mensagemDeErro,
   previaDaVenda,
   registrarVenda,
+  totaisDaVenda,
   type ClienteDaVenda,
   type ItemDaVenda,
   type ProdutoDoCatalogo,
@@ -51,11 +53,13 @@ export function TelaVenda() {
   const queryClient = useQueryClient();
   const idBusca = useId();
   const idEntregue = useId();
+  const idDesconto = useId();
   const campoDeBusca = useRef<HTMLInputElement>(null);
 
   const [termo, setTermo] = useState("");
   const [linhas, setLinhas] = useState<Linha[]>([]);
   const [formasEscolhidas, setFormasEscolhidas] = useState<LinhaDePagamento[]>([]);
+  const [descontoDoTotal, setDescontoDoTotal] = useState("");
   const [cliente, setCliente] = useState<ClienteDaVenda | null>(null);
   const [entregue, setEntregue] = useState("");
   const [recibo, setRecibo] = useState<VendaRegistrada | null>(null);
@@ -77,19 +81,37 @@ export function TelaVenda() {
   });
 
   const total = totalDaVenda(linhas);
-  const itensDaVenda: ItemDaVenda[] = linhas.map(({ produto, quantidade, preco }) => ({
+  const itensDaVenda: ItemDaVenda[] = linhas.map(({ produto, quantidade, preco, desconto }) => ({
     id: produto.id,
     quantidade,
     valor_unitario: produto.preco === null ? preco : null,
+    desconto: desconto.trim() || null,
   }));
-  const valoresDasFormasEscolhidas = valoresDasFormas(formasEscolhidas, total);
+  const desconto = descontoDoTotal.trim() || null;
+
+  // Desconto só aparece para quem pode: o PDV permite e o operador tem a permissão. O núcleo confere os limites.
+  const { data: abertura } = useQuery(consultaDaAbertura);
+  const { data: sessao } = useQuery(consultaDaSessao);
+  const comDesconto = abertura?.permitir_desconto === true && sessao?.permissoes.aplicar_desconto === true;
+
+  // Quanto sobra para cobrir depois dos descontos: quem calcula é o núcleo.
+  const { data: totais, error: erroDosTotais } = useQuery({
+    queryKey: ["totais-da-venda", itensDaVenda, desconto],
+    queryFn: () => totaisDaVenda(itensDaVenda, desconto),
+    enabled: total !== null,
+    placeholderData: keepPreviousData,
+    retry: false,
+  });
+  const liquido = total !== null && totais ? centavosDe(totais.liquido) : null;
+  const descontos = total !== null && totais ? centavosDe(totais.descontos) : 0n;
+  const valoresDasFormasEscolhidas = valoresDasFormas(formasEscolhidas, liquido);
   const pagamentos = pagamentosDaVenda(formasEscolhidas, valoresDasFormasEscolhidas);
 
   // O núcleo faz as contas (acréscimo da condição, o que falta cobrir, a parte em dinheiro); a tela só mostra.
   const consultaDaPrevia = total !== null && pagamentos !== null;
   const { data: previa, error: erroDaPrevia } = useQuery({
-    queryKey: ["previa-da-venda", itensDaVenda, pagamentos],
-    queryFn: () => previaDaVenda(itensDaVenda, pagamentos ?? []),
+    queryKey: ["previa-da-venda", itensDaVenda, pagamentos, desconto],
+    queryFn: () => previaDaVenda(itensDaVenda, pagamentos ?? [], desconto),
     enabled: consultaDaPrevia,
     placeholderData: keepPreviousData,
     retry: false,
@@ -104,12 +126,19 @@ export function TelaVenda() {
   const podeFinalizar = atual !== undefined && restante === 0n && (emDinheiro === 0n || (troco !== null && troco >= 0n));
 
   const venda = useMutation({
-    mutationFn: () => registrarVenda(itensDaVenda, pagamentos ?? [], emDinheiro > 0n ? entregue : null, cliente),
+    mutationFn: () => registrarVenda({
+        itens: itensDaVenda,
+        pagamentos: pagamentos ?? [],
+        valorEntregue: emDinheiro > 0n ? entregue : null,
+        desconto,
+        cliente,
+      }),
     onSuccess: (registrada) => {
       setRecibo(registrada);
       setLinhas([]);
       setFormasEscolhidas([]);
       setCliente(null);
+      setDescontoDoTotal("");
       setEntregue("");
       void queryClient.invalidateQueries(consultaDaFila);
       void queryClient.invalidateQueries(consultaDoResumo);
@@ -121,14 +150,14 @@ export function TelaVenda() {
     setLinhas((atuais) =>
       atuais.some((linha) => linha.produto.id === produto.id)
         ? atuais.map((linha) => (linha.produto.id === produto.id ? { ...linha, quantidade: maisUm(linha.quantidade) } : linha))
-        : [...atuais, { produto, quantidade: "1", preco: "" }],
+        : [...atuais, { produto, quantidade: "1", preco: "", desconto: "" }],
     );
     setTermo("");
     venda.reset();
     campoDeBusca.current?.focus();
   };
 
-  const alterar = (id: number, mudanca: Partial<Pick<Linha, "quantidade" | "preco">>) =>
+  const alterar = (id: number, mudanca: Partial<Pick<Linha, "quantidade" | "preco" | "desconto">>) =>
     setLinhas((atuais) => atuais.map((linha) => (linha.produto.id === id ? { ...linha, ...mudanca } : linha)));
 
   const fecharRecibo = () => {
@@ -190,6 +219,7 @@ export function TelaVenda() {
                 <TableHead>Produto</TableHead>
                 <TableHead className="w-28">Quantidade</TableHead>
                 <TableHead className="w-32 text-right">Preço</TableHead>
+                {comDesconto && <TableHead className="w-28">Desconto</TableHead>}
                 <TableHead className="w-32 text-right">Subtotal</TableHead>
                 <TableHead className="w-12" />
               </TableRow>
@@ -197,7 +227,7 @@ export function TelaVenda() {
             <TableBody>
               {linhas.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={5} className="py-10 text-center text-muted-foreground">
+                  <TableCell colSpan={comDesconto ? 6 : 5} className="py-10 text-center text-muted-foreground">
                     Busque um produto para começar a venda.
                   </TableCell>
                 </TableRow>
@@ -236,6 +266,17 @@ export function TelaVenda() {
                         />
                       )}
                     </TableCell>
+                    {comDesconto && (
+                      <TableCell>
+                        <Input
+                          aria-label={`Desconto em ${linha.produto.nome}`}
+                          placeholder="R$ ou %"
+                          className="h-9 text-right"
+                          value={linha.desconto}
+                          onChange={(evento) => alterar(linha.produto.id, { desconto: evento.target.value })}
+                        />
+                      </TableCell>
+                    )}
                     <TableCell className="text-right font-medium">{subtotal !== null ? emReais(subtotal) : "—"}</TableCell>
                     <TableCell>
                       <Button
@@ -259,8 +300,13 @@ export function TelaVenda() {
         <div>
           <p className="text-sm text-muted-foreground">Total</p>
           <p className="text-4xl font-semibold" aria-live="polite">
-            {emReais(atual ? centavosDe(atual.total) : (total ?? 0n))}
+            {emReais(atual ? centavosDe(atual.total) : (liquido ?? total ?? 0n))}
           </p>
+          {descontos > 0n && (
+            <p className="text-sm text-muted-foreground">
+              Itens {emReais(centavosDe(totais?.bruto ?? "0.00"))} − descontos {emReais(descontos)}
+            </p>
+          )}
           {atual && centavosDe(atual.acrescimos) > 0n && (
             <p className="text-sm text-muted-foreground">
               Itens {dinheiro(atual.total_itens)} + acréscimos {dinheiro(atual.acrescimos)}
@@ -276,6 +322,24 @@ export function TelaVenda() {
           }}
           noValidate
         >
+          {comDesconto && (
+            <div className="flex flex-col gap-1">
+              <Label htmlFor={idDesconto}>Desconto na venda (R$ ou %)</Label>
+              <Input
+                id={idDesconto}
+                placeholder="0,00 ou 10%"
+                className="text-right"
+                value={descontoDoTotal}
+                disabled={venda.isPending}
+                onChange={(evento) => setDescontoDoTotal(evento.target.value)}
+              />
+            </div>
+          )}
+          {erroDosTotais && total !== null && (
+            <p role="alert" className="text-sm text-destructive">
+              {mensagemDeErro(erroDosTotais)}
+            </p>
+          )}
           <ClienteDaVendaCampo cliente={cliente} desabilitado={venda.isPending} onChange={setCliente} />
           <PagamentoDaVenda
             formas={formas}
@@ -354,6 +418,7 @@ export function TelaVenda() {
               setLinhas([]);
               setFormasEscolhidas([]);
               setCliente(null);
+              setDescontoDoTotal("");
               setEntregue("");
               venda.reset();
             }}

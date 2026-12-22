@@ -9,7 +9,7 @@ use crate::catalogo::{self, Situacao};
 use crate::api::ClienteBuscado;
 use crate::cancelamento::{self, VendaDoCaixa};
 use crate::cliente::{self, ClienteNovo};
-use crate::venda::{self, EntradaDeVenda, Forma, Previa, Produto, VendaRegistrada};
+use crate::venda::{self, Alcada, EntradaDeVenda, Forma, ItemDeEntrada, Previa, Produto, TotaisDosItens, VendaRegistrada};
 use crate::fila::{self, Resumo};
 
 use crate::{
@@ -379,12 +379,31 @@ pub async fn formas_de_pagamento(app: State<'_, Aplicacao>) -> Resultado<Vec<For
     venda::formas(&app.banco)
 }
 
+fn alcada_de(aberta: &SessaoAberta) -> Alcada {
+    Alcada {
+        aplicar_desconto: aberta.operador.permissoes.aplicar_desconto,
+        desconto_maximo: aberta.operador.desconto_maximo_percentual.clone(),
+    }
+}
+
+/// Bruto, descontos e líquido dos itens, para a tela saber quanto as formas de pagamento precisam cobrir.
+#[tauri::command]
+pub async fn totais_da_venda(
+    app: State<'_, Aplicacao>,
+    itens: Vec<ItemDeEntrada>,
+    desconto: Option<String>,
+) -> Resultado<TotaisDosItens> {
+    let memoria = app.memoria.lock().await;
+    let alcada = alcada_de(sessao::exigir_logado(memoria.sessao.as_ref())?);
+    venda::totais_dos_itens(&app.banco, &alcada, &itens, desconto.as_deref())
+}
+
 /// Total com acréscimos, o que falta cobrir e a parte em dinheiro, enquanto o operador escolhe as formas.
 #[tauri::command]
 pub async fn previa_da_venda(app: State<'_, Aplicacao>, entrada: EntradaDeVenda) -> Resultado<Previa> {
     let memoria = app.memoria.lock().await;
-    sessao::exigir_logado(memoria.sessao.as_ref())?;
-    venda::previa(&app.banco, &entrada)
+    let alcada = alcada_de(sessao::exigir_logado(memoria.sessao.as_ref())?);
+    venda::previa(&app.banco, &alcada, &entrada)
 }
 
 /// Grava a venda na fila e tenta enviá-la já. Sem conexão, ela segue no próximo envio.
@@ -396,7 +415,8 @@ pub async fn registrar_venda(app: State<'_, Aplicacao>, entrada: EntradaDeVenda)
     em_segundo_plano(async move {
         let mut memoria = memoria.lock().await;
         let operador = sessao::exigir_logado(memoria.sessao.as_ref())?.operador.operador.clone();
-        let registrada = venda::registrar(&banco, &operador, &entrada)?;
+        let alcada = alcada_de(sessao::exigir_logado(memoria.sessao.as_ref())?);
+        let registrada = venda::registrar(&banco, &operador, &alcada, &entrada)?;
         let Memoria { token, .. } = &mut *memoria;
         let _ = fila::enviar(
             &banco,
