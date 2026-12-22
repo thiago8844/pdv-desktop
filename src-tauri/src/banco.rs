@@ -27,6 +27,23 @@ const MIGRACOES: &[&str] = &[
         id INTEGER PRIMARY KEY,
         saldo TEXT NOT NULL
     ) STRICT;",
+    // NFC-e de cada venda (chave = id da operação venda.registrar). O servidor emite; aqui fica o andamento.
+    "CREATE TABLE nfce (
+        venda TEXT PRIMARY KEY,
+        situacao TEXT NOT NULL CHECK (situacao IN ('pendente', 'emitindo', 'autorizada', 'contingencia', 'rejeitada', 'incerta', 'cancelada')),
+        nfce_id INTEGER,
+        numero INTEGER,
+        serie INTEGER,
+        chave TEXT,
+        imprimivel INTEGER NOT NULL DEFAULT 0,
+        codigo TEXT,
+        mensagem TEXT,
+        erros TEXT NOT NULL DEFAULT '[]',
+        cpf TEXT,
+        email TEXT,
+        tentativas INTEGER NOT NULL DEFAULT 0,
+        atualizado_em TEXT NOT NULL
+    ) STRICT;",
 ];
 
 pub struct Banco(Mutex<Connection>);

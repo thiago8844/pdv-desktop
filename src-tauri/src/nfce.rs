@@ -1,16 +1,401 @@
 //! NFC-e. A nota é emitida pelo servidor (IntegraNotas): o terminal pede, mostra o resultado e deixa o gerente
 //! conferir e acertar a configuração (série, próximo número, CSC). Certificado, token e ambiente só mudam no sistema web.
 
-use serde::Deserialize;
+use chrono::Local;
+use rusqlite::{OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{
-    api::{Api, ConfiguracaoNfce},
+    api::{Api, ConfiguracaoNfce, NotaEmitida, RecusaDaNfce, SituacaoDaNota},
     ativacao::{self, Dispositivo},
     banco::Banco,
+    cliente, fila,
     erro::{Erro, Resultado},
     sessao::SessaoAberta,
 };
+
+/// Andamento da NFC-e de uma venda neste computador.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Situacao {
+    /// Ainda não saiu: sem conexão, venda sem subir ou o servidor pediu para tentar de novo.
+    Pendente,
+    /// A chamada está em andamento (ou o aplicativo fechou no meio dela: repetir é seguro).
+    Emitindo,
+    Autorizada,
+    /// Emitida com a SEFAZ fora do ar: o servidor transmite depois (etapa 4).
+    Contingencia,
+    Rejeitada,
+    /// O servidor não sabe se a nota saiu: só o gerente resolve, conferindo no emissor.
+    Incerta,
+    Cancelada,
+}
+
+impl Situacao {
+    fn texto(self) -> &'static str {
+        match self {
+            Self::Pendente => "pendente",
+            Self::Emitindo => "emitindo",
+            Self::Autorizada => "autorizada",
+            Self::Contingencia => "contingencia",
+            Self::Rejeitada => "rejeitada",
+            Self::Incerta => "incerta",
+            Self::Cancelada => "cancelada",
+        }
+    }
+
+    fn de(texto: &str) -> Self {
+        match texto {
+            "emitindo" => Self::Emitindo,
+            "autorizada" => Self::Autorizada,
+            "contingencia" => Self::Contingencia,
+            "rejeitada" => Self::Rejeitada,
+            "incerta" => Self::Incerta,
+            "cancelada" => Self::Cancelada,
+            _ => Self::Pendente,
+        }
+    }
+
+    /// Já existe nota válida no servidor: não se pede outra.
+    fn tem_nota(self) -> bool {
+        matches!(self, Self::Autorizada | Self::Contingencia | Self::Cancelada)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NotaLocal {
+    /// Id da operação `venda.registrar`.
+    pub venda: String,
+    pub situacao: Situacao,
+    pub nfce_id: Option<i64>,
+    pub numero: Option<i64>,
+    pub serie: Option<i64>,
+    pub chave: Option<String>,
+    pub imprimivel: bool,
+    pub codigo: Option<String>,
+    /// Orientação para o operador (motivo da recusa, o que fazer em seguida).
+    pub mensagem: Option<String>,
+    /// Detalhes técnicos da recusa, um por linha.
+    pub erros: Vec<String>,
+    pub cpf: Option<String>,
+    pub email: Option<String>,
+    pub tentativas: i64,
+    pub atualizado_em: String,
+}
+
+impl NotaLocal {
+    fn nova(venda: &str) -> Self {
+        Self {
+            venda: venda.to_string(),
+            situacao: Situacao::Pendente,
+            nfce_id: None,
+            numero: None,
+            serie: None,
+            chave: None,
+            imprimivel: false,
+            codigo: None,
+            mensagem: None,
+            erros: Vec::new(),
+            cpf: None,
+            email: None,
+            tentativas: 0,
+            atualizado_em: String::new(),
+        }
+    }
+
+    fn da_linha(linha: &Row<'_>) -> rusqlite::Result<Self> {
+        let erros: String = linha.get("erros")?;
+        Ok(Self {
+            venda: linha.get("venda")?,
+            situacao: Situacao::de(&linha.get::<_, String>("situacao")?),
+            nfce_id: linha.get("nfce_id")?,
+            numero: linha.get("numero")?,
+            serie: linha.get("serie")?,
+            chave: linha.get("chave")?,
+            imprimivel: linha.get::<_, i64>("imprimivel")? != 0,
+            codigo: linha.get("codigo")?,
+            mensagem: linha.get("mensagem")?,
+            erros: serde_json::from_str(&erros).unwrap_or_default(),
+            cpf: linha.get("cpf")?,
+            email: linha.get("email")?,
+            tentativas: linha.get("tentativas")?,
+            atualizado_em: linha.get("atualizado_em")?,
+        })
+    }
+}
+
+pub fn da_venda(banco: &Banco, venda: &str) -> Resultado<Option<NotaLocal>> {
+    banco.com(|conexao| {
+        conexao
+            .query_row("SELECT * FROM nfce WHERE venda = ?1", [venda], NotaLocal::da_linha)
+            .optional()
+    })
+}
+
+fn gravar(banco: &Banco, nota: &mut NotaLocal) -> Resultado<()> {
+    nota.atualizado_em = Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string();
+    banco.com(|conexao| {
+        conexao.execute(
+            "INSERT INTO nfce (venda, situacao, nfce_id, numero, serie, chave, imprimivel, codigo, mensagem, erros, cpf, email, tentativas, atualizado_em)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+             ON CONFLICT(venda) DO UPDATE SET situacao = ?2, nfce_id = ?3, numero = ?4, serie = ?5, chave = ?6, imprimivel = ?7,
+                codigo = ?8, mensagem = ?9, erros = ?10, cpf = ?11, email = ?12, tentativas = ?13, atualizado_em = ?14",
+            rusqlite::params![
+                nota.venda,
+                nota.situacao.texto(),
+                nota.nfce_id,
+                nota.numero,
+                nota.serie,
+                nota.chave,
+                nota.imprimivel,
+                nota.codigo,
+                nota.mensagem,
+                serde_json::to_string(&nota.erros).unwrap_or_else(|_| "[]".into()),
+                nota.cpf,
+                nota.email,
+                nota.tentativas,
+                nota.atualizado_em,
+            ],
+        )?;
+        Ok(())
+    })
+}
+
+/// Palavras de balcão para o que o servidor ou a rede devolvem. Sem tradução própria, vale a mensagem do servidor.
+fn mensagem_de_balcao(erro: &Erro) -> String {
+    match erro.codigo.as_str() {
+        "sem_conexao" => "Sem resposta do servidor. A venda está salva e a nota não será duplicada: tente emitir de novo.".into(),
+        "caixa_nao_sincronizado" => "O caixa ainda não foi enviado ao servidor. Aguarde a sincronização e emita de novo.".into(),
+        "nfce_resultado_incerto" => "Não dá para saber se a NFC-e foi emitida. Chame o gerente: ele confere no emissor e libera em Configurações > PDV.".into(),
+        _ => erro.mensagem.clone(),
+    }
+}
+
+/// A emissão só começa depois que a venda subiu pela fila: o servidor não conhece a venda antes disso.
+async fn garantir_venda_enviada(banco: &Banco, dispositivo: &mut Dispositivo<'_>, venda: &str) -> Resultado<()> {
+    let situacao = || -> Resultado<Option<String>> {
+        banco.com(|conexao| {
+            conexao
+                .query_row("SELECT situacao FROM fila WHERE id = ?1", [venda], |linha| linha.get(0))
+                .optional()
+        })
+    };
+    match situacao()?.as_deref() {
+        None => return Err(Erro::novo("venda_desconhecida", "Esta venda não está registrada neste computador.")),
+        Some("confirmada") => return Ok(()),
+        Some("recusada") => {
+            return Err(Erro::novo("venda_recusada", "O servidor não aceitou esta venda, então não há NFC-e para emitir."));
+        }
+        _ => {}
+    }
+    fila::enviar(banco, dispositivo).await.map_err(|erro| {
+        if erro.codigo == "sem_sinal" || erro.codigo == "sem_conexao" {
+            Erro::novo("venda_nao_enviada", "Sem conexão: a venda ainda não foi enviada ao servidor. A NFC-e sai quando a internet voltar.")
+        } else {
+            erro
+        }
+    })?;
+    match situacao()?.as_deref() {
+        Some("confirmada") => Ok(()),
+        _ => Err(Erro::novo("venda_nao_enviada", "A venda ainda não foi aceita pelo servidor. Aguarde a sincronização e emita de novo.")),
+    }
+}
+
+/// CPF/CNPJ (só dígitos, com os verificadores conferidos) e e-mail do consumidor, ambos opcionais.
+fn dados_do_consumidor(cpf: Option<&str>, email: Option<&str>) -> Resultado<(Option<String>, Option<String>)> {
+    let digitos: String = cpf.unwrap_or("").chars().filter(char::is_ascii_digit).collect();
+    let cpf = match digitos.len() {
+        0 => None,
+        11 | 14 if cliente::documento_confere(&digitos) => Some(digitos),
+        11 | 14 => return Err(Erro::novo("documento_invalido", "O CPF ou CNPJ informado não é válido. Confira os números.")),
+        _ => return Err(Erro::novo("documento_invalido", "O documento precisa ser um CPF (11 dígitos) ou CNPJ (14).")),
+    };
+    let email = email.map(str::trim).filter(|texto| !texto.is_empty());
+    if let Some(email) = email {
+        let valido = email.len() <= 60
+            && email.split_once('@').is_some_and(|(usuario, dominio)| !usuario.is_empty() && dominio.contains('.') && !dominio.ends_with('.'))
+            && !email.contains(' ');
+        if !valido {
+            return Err(Erro::novo("email_invalido", "O e-mail informado não parece válido (máximo de 60 caracteres)."));
+        }
+    }
+    Ok((cpf, email.map(str::to_string)))
+}
+
+/// Pede ao servidor a NFC-e da venda e guarda o desfecho. Uma nota já emitida (ou cancelada) volta como está, sem nova chamada.
+/// Recusa do emissor não é erro: devolve a nota `rejeitada` com o motivo, e o operador corrige e tenta de novo.
+pub async fn emitir(
+    banco: &Banco,
+    dispositivo: &mut Dispositivo<'_>,
+    sessao: &SessaoAberta,
+    venda: &str,
+    cpf: Option<&str>,
+    email: Option<&str>,
+) -> Resultado<NotaLocal> {
+    let atual = da_venda(banco, venda)?;
+    if let Some(nota) = atual.as_ref().filter(|nota| nota.situacao.tem_nota()) {
+        return Ok(nota.clone());
+    }
+    let (cpf, email) = dados_do_consumidor(cpf, email)?;
+    garantir_venda_enviada(banco, dispositivo, venda).await?;
+
+    let mut nota = atual.unwrap_or_else(|| NotaLocal::nova(venda));
+    nota.situacao = Situacao::Emitindo;
+    nota.tentativas += 1;
+    nota.cpf = cpf;
+    nota.email = email;
+    nota.codigo = None;
+    nota.mensagem = None;
+    nota.erros.clear();
+    gravar(banco, &mut nota)?;
+
+    let api = &Api::nova(&ativacao::vinculo(banco)?.url)?;
+    let operador = sessao.token_do_operador();
+    let (cpf, email) = (nota.cpf.clone(), nota.email.clone());
+    let resposta = dispositivo
+        .chamar(banco, api, |token| {
+            let (cpf, email) = (cpf.clone(), email.clone());
+            async move { api.emitir_nfce(&token, operador, venda, cpf.as_deref(), email.as_deref()).await }
+        })
+        .await;
+
+    match resposta {
+        Ok(Ok(emitida)) => aplicar_emitida(&mut nota, emitida),
+        Ok(Err(recusa)) => aplicar_recusa(&mut nota, recusa),
+        Err(erro) => {
+            nota.codigo = Some(erro.codigo.clone());
+            nota.mensagem = Some(mensagem_de_balcao(&erro));
+            nota.situacao = match erro.codigo.as_str() {
+                "nfce_resultado_incerto" => Situacao::Incerta,
+                // Outra emissão da mesma venda está rodando: a resposta chega pela consulta.
+                "nfce_em_andamento" => Situacao::Emitindo,
+                _ => Situacao::Pendente,
+            };
+            gravar(banco, &mut nota)?;
+            return Err(Erro::novo(erro.codigo, nota.mensagem.clone().unwrap_or_default()));
+        }
+    }
+    gravar(banco, &mut nota)?;
+    Ok(nota)
+}
+
+fn aplicar_emitida(nota: &mut NotaLocal, emitida: NotaEmitida) {
+    nota.situacao = if emitida.contingencia { Situacao::Contingencia } else { Situacao::Autorizada };
+    nota.nfce_id = Some(emitida.id);
+    nota.numero = emitida.numero;
+    nota.serie = emitida.serie;
+    nota.chave = emitida.chave;
+    nota.imprimivel = emitida.imprimivel;
+    nota.mensagem = emitida
+        .contingencia
+        .then(|| "Emitida em contingência: será transmitida à SEFAZ assim que o serviço voltar. Imprima a nota normalmente.".to_string());
+}
+
+fn aplicar_recusa(nota: &mut NotaLocal, recusa: RecusaDaNfce) {
+    nota.situacao = Situacao::Rejeitada;
+    nota.codigo = Some(recusa.codigo);
+    nota.mensagem = Some(recusa.mensagem);
+    nota.erros = recusa.erros;
+}
+
+fn com_id(banco: &Banco, venda: &str) -> Resultado<(NotaLocal, i64)> {
+    let nota = da_venda(banco, venda)?
+        .ok_or_else(|| Erro::novo("nfce_inexistente", "Esta venda ainda não tem NFC-e emitida."))?;
+    let id = nota
+        .nfce_id
+        .ok_or_else(|| Erro::novo("nfce_inexistente", "Esta venda ainda não tem NFC-e emitida."))?;
+    Ok((nota, id))
+}
+
+/// Pergunta ao servidor como a nota está (por exemplo, depois de uma contingência ser transmitida).
+pub async fn consultar(
+    banco: &Banco,
+    dispositivo: &mut Dispositivo<'_>,
+    sessao: &SessaoAberta,
+    venda: &str,
+) -> Resultado<NotaLocal> {
+    let (mut nota, id) = com_id(banco, venda)?;
+    let api = &Api::nova(&ativacao::vinculo(banco)?.url)?;
+    let operador = sessao.token_do_operador();
+    let situacao = dispositivo
+        .chamar(banco, api, |token| async move { api.nfce(&token, operador, id).await })
+        .await?;
+
+    nota.numero = situacao.numero;
+    nota.serie = situacao.serie;
+    nota.chave = situacao.chave.clone();
+    nota.imprimivel = situacao.tem_danfe;
+    nota.erros.clear();
+    nota.situacao = match (situacao.status.as_str(), situacao.contingencia) {
+        ("AUTORIZADO", _) => Situacao::Autorizada,
+        ("CANCELADO", _) => Situacao::Cancelada,
+        ("REJEITADO" | "DENEGADA", _) => Situacao::Rejeitada,
+        ("EM PROCESSAMENTO", true) => Situacao::Contingencia,
+        _ => Situacao::Emitindo,
+    };
+    nota.mensagem = match nota.situacao {
+        Situacao::Rejeitada => Some(situacao.mensagem.unwrap_or_else(|| "A SEFAZ rejeitou a nota.".into())),
+        Situacao::Contingencia => Some("Em contingência: aguardando a transmissão à SEFAZ.".into()),
+        Situacao::Emitindo => Some("A SEFAZ ainda não respondeu. Consulte de novo em instantes.".into()),
+        _ => None,
+    };
+    gravar(banco, &mut nota)?;
+    Ok(nota)
+}
+
+/// Cancela a NFC-e autorizada (permissão de cancelar nota no servidor; só notas deste terminal). Justificativa de 15 a 255 caracteres.
+pub async fn cancelar(
+    banco: &Banco,
+    dispositivo: &mut Dispositivo<'_>,
+    sessao: &SessaoAberta,
+    venda: &str,
+    justificativa: &str,
+) -> Resultado<NotaLocal> {
+    let justificativa = justificativa.trim();
+    let tamanho = justificativa.chars().count();
+    if !(15..=255).contains(&tamanho) {
+        return Err(Erro::novo("justificativa_invalida", "A justificativa do cancelamento precisa ter de 15 a 255 caracteres."));
+    }
+    let (mut nota, id) = com_id(banco, venda)?;
+    if nota.situacao == Situacao::Cancelada {
+        return Ok(nota);
+    }
+    if nota.situacao != Situacao::Autorizada {
+        return Err(Erro::novo("nota_nao_autorizada", "Só uma NFC-e autorizada pode ser cancelada."));
+    }
+    let api = &Api::nova(&ativacao::vinculo(banco)?.url)?;
+    let operador = sessao.token_do_operador();
+    let situacao: SituacaoDaNota = dispositivo
+        .chamar(banco, api, |token| async move { api.cancelar_nfce(&token, operador, id, justificativa).await })
+        .await?;
+    if situacao.status == "CANCELADO" {
+        nota.situacao = Situacao::Cancelada;
+        nota.mensagem = Some(justificativa.to_string());
+        gravar(banco, &mut nota)?;
+    }
+    Ok(nota)
+}
+
+/// Arquivo da nota para imprimir ou guardar: `danfe` (PDF) ou `xml`. A impressão (etapa 3) é quem o usa.
+#[allow(dead_code)]
+pub async fn arquivo(
+    banco: &Banco,
+    dispositivo: &mut Dispositivo<'_>,
+    sessao: &SessaoAberta,
+    venda: &str,
+    tipo: &str,
+) -> Resultado<Vec<u8>> {
+    if !matches!(tipo, "danfe" | "xml") {
+        return Err(Erro::novo("arquivo_invalido", "Escolha o DANFE (PDF) ou o XML."));
+    }
+    let (_, id) = com_id(banco, venda)?;
+    let api = &Api::nova(&ativacao::vinculo(banco)?.url)?;
+    let operador = sessao.token_do_operador();
+    dispositivo
+        .chamar(banco, api, |token| async move { api.arquivo_da_nfce(&token, operador, id, tipo).await })
+        .await
+}
 
 /// O que o gerente altera no caixa. `csc` em branco mantém o que o servidor já guarda.
 #[derive(Debug, Clone, Deserialize)]

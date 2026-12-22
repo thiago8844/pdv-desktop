@@ -325,3 +325,32 @@ export type DadosDaConfiguracaoNfce = {
 export const lerConfiguracaoNfce = () => invoke<ConfiguracaoNfce>("ler_configuracao_nfce");
 export const salvarConfiguracaoNfce = (dados: DadosDaConfiguracaoNfce) =>
   invoke<ConfiguracaoNfce>("salvar_configuracao_nfce", { dados });
+
+export type SituacaoDaNfce = "pendente" | "emitindo" | "autorizada" | "contingencia" | "rejeitada" | "incerta" | "cancelada";
+
+/** NFC-e de uma venda neste computador. `venda` é o id da operação que registrou a venda. */
+export type NotaDaVenda = {
+  venda: string;
+  situacao: SituacaoDaNfce;
+  nfce_id: number | null;
+  numero: number | null;
+  serie: number | null;
+  chave: string | null;
+  imprimivel: boolean;
+  codigo: string | null;
+  /** Orientação para o operador: o motivo da recusa ou o que fazer em seguida. */
+  mensagem: string | null;
+  /** Detalhes técnicos da recusa, um por linha. */
+  erros: string[];
+  cpf: string | null;
+  email: string | null;
+  tentativas: number;
+  atualizado_em: string;
+};
+
+export const emitirNfce = (venda: string, cpf: string | null, email: string | null) =>
+  invoke<NotaDaVenda>("emitir_nfce", { venda, cpf, email });
+export const notaDaVenda = (venda: string) => invoke<NotaDaVenda | null>("nota_da_venda", { venda });
+export const consultarNfce = (venda: string) => invoke<NotaDaVenda>("consultar_nfce", { venda });
+export const cancelarNfce = (venda: string, justificativa: string) =>
+  invoke<NotaDaVenda>("cancelar_nfce", { venda, justificativa });

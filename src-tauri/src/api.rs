@@ -119,6 +119,57 @@ pub struct ConfiguracaoNfce {
     pub pode_editar: bool,
 }
 
+/// `data` da resposta de `POST /vendas/{id}/nfce`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct NotaEmitida {
+    pub id: i64,
+    pub numero: Option<i64>,
+    pub serie: Option<i64>,
+    pub chave: Option<String>,
+    pub contingencia: bool,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub reaproveitada: bool,
+    pub imprimivel: bool,
+}
+
+/// O emissor recusou a nota (`422`): o motivo vem em `codigo`, `mensagem` (orientação) e `erros` (detalhes).
+#[derive(Debug, Clone)]
+pub struct RecusaDaNfce {
+    pub codigo: String,
+    pub mensagem: String,
+    pub erros: Vec<String>,
+}
+
+/// Situação de uma nota no servidor (`GET /nfce/{id}` e cancelamento).
+#[derive(Debug, Clone, Deserialize)]
+pub struct SituacaoDaNota {
+    #[allow(dead_code)]
+    pub id: i64,
+    pub numero: Option<i64>,
+    pub serie: Option<i64>,
+    pub chave: Option<String>,
+    /// `AUTORIZADO`, `EM PROCESSAMENTO`, `REJEITADO`, `CANCELADO`, `DENEGADA` ou `EM CADASTRO`.
+    pub status: String,
+    pub contingencia: bool,
+    pub mensagem: Option<String>,
+    pub tem_danfe: bool,
+    #[allow(dead_code)]
+    pub tem_xml: bool,
+}
+
+/// Quanto esperar pela emissão: o emissor pode levar mais de 60 s. Sem resposta, repete-se a mesma chamada.
+const ESPERA_DA_EMISSAO: Duration = Duration::from_secs(90);
+
+/// Erros de `errors` do emissor: texto solto ou lista de textos (cadastro do produto).
+fn textos_dos_erros(erros: &Value) -> Vec<String> {
+    match erros {
+        Value::String(texto) => vec![texto.clone()],
+        Value::Array(itens) => itens.iter().flat_map(textos_dos_erros).collect(),
+        _ => Vec::new(),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Sessao {
     pub token: String,
@@ -403,6 +454,90 @@ impl Api {
             .bearer_auth(token)
             .header("X-PDV-Operador", token_do_operador)
             .json(dados);
+        self.enviar(pedido).await.map_err(|(erro, _)| erro)
+    }
+
+    /// Pede a NFC-e da venda. `Ok(Err(recusa))` é a recusa do emissor (`422`), um desfecho normal; qualquer outra
+    /// falha (rede, `409`) é erro. Repetir a mesma chamada é seguro: a nota já emitida volta com `reaproveitada`.
+    pub async fn emitir_nfce(
+        &self,
+        token: &str,
+        token_do_operador: &str,
+        venda: &str,
+        cpf: Option<&str>,
+        email: Option<&str>,
+    ) -> Resultado<Result<NotaEmitida, RecusaDaNfce>> {
+        let pedido = self
+            .cliente
+            .post(format!("{}/vendas/{venda}/nfce", self.base))
+            .timeout(ESPERA_DA_EMISSAO)
+            .bearer_auth(token)
+            .header("X-PDV-Operador", token_do_operador)
+            .json(&json!({ "cpf": cpf, "email": email }));
+        match self.enviar::<Value>(pedido).await {
+            Ok(corpo) => serde_json::from_value(corpo["data"].clone()).map(Ok).map_err(|_| {
+                Erro::novo("resposta_invalida", "O servidor respondeu em um formato inesperado.")
+            }),
+            Err((erro, corpo)) if corpo["sucesso"] == false && corpo["errors"].is_array() => {
+                Ok(Err(RecusaDaNfce {
+                    codigo: corpo["codigo"].as_str().unwrap_or("nfce_recusada").to_string(),
+                    mensagem: erro.mensagem,
+                    erros: textos_dos_erros(&corpo["errors"]),
+                }))
+            }
+            Err((erro, _)) => Err(erro),
+        }
+    }
+
+    pub async fn nfce(&self, token: &str, token_do_operador: &str, id: i64) -> Resultado<SituacaoDaNota> {
+        let pedido = self
+            .cliente
+            .get(format!("{}/nfce/{id}", self.base))
+            .bearer_auth(token)
+            .header("X-PDV-Operador", token_do_operador);
+        self.enviar(pedido).await.map_err(|(erro, _)| erro)
+    }
+
+    /// `danfe` (PDF) ou `xml` da nota.
+    pub async fn arquivo_da_nfce(&self, token: &str, token_do_operador: &str, id: i64, tipo: &str) -> Resultado<Vec<u8>> {
+        let resposta = self
+            .cliente
+            .get(format!("{}/nfce/{id}/{tipo}", self.base))
+            .bearer_auth(token)
+            .header("X-PDV-Operador", token_do_operador)
+            .header("X-PDV-Protocolo", PROTOCOLO.to_string())
+            .send()
+            .await
+            .map_err(|_| Erro::novo("sem_conexao", "Não foi possível falar com o ClickFinanças. Confira a internet."))?;
+        let status = resposta.status();
+        if status.is_success() {
+            return resposta
+                .bytes()
+                .await
+                .map(|bytes| bytes.to_vec())
+                .map_err(|_| Erro::novo("sem_conexao", "O arquivo não chegou completo. Tente de novo."));
+        }
+        let corpo: Value = resposta.json().await.unwrap_or(Value::Null);
+        Err(Erro::novo(
+            corpo["codigo"].as_str().map(str::to_string).unwrap_or_else(|| format!("http_{}", status.as_u16())),
+            corpo["message"].as_str().unwrap_or("O servidor não entregou o arquivo da nota.").to_string(),
+        ))
+    }
+
+    pub async fn cancelar_nfce(
+        &self,
+        token: &str,
+        token_do_operador: &str,
+        id: i64,
+        justificativa: &str,
+    ) -> Resultado<SituacaoDaNota> {
+        let pedido = self
+            .cliente
+            .post(format!("{}/nfce/{id}/cancelamentos", self.base))
+            .timeout(ESPERA_DA_EMISSAO)
+            .bearer_auth(token)
+            .header("X-PDV-Operador", token_do_operador)
+            .json(&json!({ "justificativa": justificativa }));
         self.enviar(pedido).await.map_err(|(erro, _)| erro)
     }
 

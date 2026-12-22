@@ -51,7 +51,7 @@ fn digito(digitos: &[u32], pesos: &[u32]) -> u32 {
 }
 
 /// Confere os dois dígitos verificadores. Sequências de um dígito só (`111.111.111-11`) passam na conta, mas não existem.
-fn documento_confere(digitos: &str) -> bool {
+pub(crate) fn documento_confere(digitos: &str) -> bool {
     let numeros: Vec<u32> = digitos.chars().filter_map(|c| c.to_digit(10)).collect();
     if numeros.windows(2).all(|par| par[0] == par[1]) {
         return false;

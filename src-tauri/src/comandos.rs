@@ -7,7 +7,7 @@ use tauri::{State, async_runtime::Mutex};
 use crate::caixa::{self, Abertura, CaixaAberto, Fechamento, Movimento, ResumoDoCaixa};
 use crate::catalogo::{self, Situacao};
 use crate::api::{ClienteBuscado, ConfiguracaoNfce};
-use crate::nfce::{self, DadosDaConfiguracaoNfce};
+use crate::nfce::{self, DadosDaConfiguracaoNfce, NotaLocal};
 use crate::cancelamento::{self, VendaDoCaixa};
 use crate::cliente::{self, CadastroDeCliente, ClienteNovo};
 use crate::venda::{self, Alcada, EntradaDeVenda, Forma, ItemDeEntrada, Previa, Produto, TotaisDosItens, VendaRegistrada, Vendedor};
@@ -245,6 +245,62 @@ pub async fn salvar_configuracao_nfce(
         let Memoria { token, sessao } = &mut *memoria;
         let aberta = sessao::exigir_gerente(sessao.as_ref())?;
         nfce::salvar_configuracao(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token }, aberta, &dados).await
+    })
+    .await
+}
+
+/// Pede ao servidor a NFC-e da venda (`venda` é o id da operação que registrou a venda). A recusa do emissor volta
+/// como nota `rejeitada`, com o motivo; falha de rede ou bloqueio do servidor volta como erro e a nota fica para repetir.
+#[tauri::command]
+pub async fn emitir_nfce(
+    app: State<'_, Aplicacao>,
+    venda: String,
+    cpf: Option<String>,
+    email: Option<String>,
+) -> Resultado<NotaLocal> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let Memoria { token, sessao } = &mut *memoria;
+        let aberta = sessao::exigir_logado(sessao.as_ref())?;
+        nfce::emitir(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token }, aberta, &venda, cpf.as_deref(), email.as_deref()).await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn nota_da_venda(app: State<'_, Aplicacao>, venda: String) -> Resultado<Option<NotaLocal>> {
+    let memoria = app.memoria.lock().await;
+    sessao::exigir_logado(memoria.sessao.as_ref())?;
+    nfce::da_venda(&app.banco, &venda)
+}
+
+#[tauri::command]
+pub async fn consultar_nfce(app: State<'_, Aplicacao>, venda: String) -> Resultado<NotaLocal> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let Memoria { token, sessao } = &mut *memoria;
+        let aberta = sessao::exigir_logado(sessao.as_ref())?;
+        nfce::consultar(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token }, aberta, &venda).await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cancelar_nfce(app: State<'_, Aplicacao>, venda: String, justificativa: String) -> Resultado<NotaLocal> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let Memoria { token, sessao } = &mut *memoria;
+        let aberta = sessao::exigir_logado(sessao.as_ref())?;
+        nfce::cancelar(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token }, aberta, &venda, &justificativa).await
     })
     .await
 }

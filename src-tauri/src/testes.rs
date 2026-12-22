@@ -59,6 +59,12 @@ struct Servidor {
     expirar_cursor: bool,
     /// Configuração da NFC-e que `GET /nfce/configuracao` devolve (o `PUT` a altera).
     nfce: Value,
+    /// Respostas que `POST /vendas/{id}/nfce` dá, em ordem (a última se repete); sem nenhuma, autoriza a nota 500.
+    emissoes: Vec<(u16, Value)>,
+    chamadas_de_emissao: usize,
+    corpos_de_emissao: Vec<Value>,
+    /// O que `GET /nfce/31` devolve.
+    situacao_da_nota: Value,
 }
 
 impl Servidor {
@@ -124,6 +130,25 @@ impl Servidor {
                         "desconto_maximo_percentual": "10.00"
                     }),
                 )
+            }
+            r if r.starts_with("POST /api/pdv/v1/vendas/") && r.ends_with("/nfce") => {
+                self.chamadas_de_emissao += 1;
+                self.corpos_de_emissao.push(corpo);
+                match self.emissoes.len() {
+                    0 => (
+                        200,
+                        json!({"sucesso": true, "message": "NFC-e emitida com sucesso.",
+                            "data": {"id": 31, "numero": 500, "serie": 1, "chave": "3".repeat(44), "contingencia": false, "reaproveitada": false, "imprimivel": true}}),
+                    ),
+                    1 => self.emissoes[0].clone(),
+                    _ => self.emissoes.remove(0),
+                }
+            }
+            "GET /api/pdv/v1/nfce/31" => (200, self.situacao_da_nota.clone()),
+            "POST /api/pdv/v1/nfce/31/cancelamentos" => {
+                let mut situacao = self.situacao_da_nota.clone();
+                situacao["status"] = json!("CANCELADO");
+                (200, situacao)
             }
             "GET /api/pdv/v1/nfce/configuracao" => (200, self.nfce.clone()),
             "PUT /api/pdv/v1/nfce/configuracao" => {
@@ -562,6 +587,139 @@ fn le_e_altera_a_configuracao_da_nfce_so_com_conferencia_antes_da_rede() {
         servidor.lock().unwrap().nfce = nfce_do_servidor(false);
         let erro = salvar_configuracao(&banco, &mut dispositivo, &gerente, &base).await.unwrap_err();
         assert_eq!(erro.codigo, "sem_permissao");
+    });
+}
+
+fn nfce_autorizada() -> Value {
+    json!({"sucesso": true, "message": "NFC-e emitida com sucesso.",
+        "data": {"id": 31, "numero": 500, "serie": 1, "chave": "3".repeat(44), "contingencia": false, "reaproveitada": false, "imprimivel": true}})
+}
+
+fn situacao_da_nota(status: &str, contingencia: bool) -> Value {
+    json!({"id": 31, "venda_id": 9, "numero": 500, "serie": 1, "chave": "3".repeat(44), "status": status,
+        "contingencia": contingencia, "mensagem": null, "tem_danfe": true, "tem_xml": true})
+}
+
+#[test]
+fn emite_a_nfce_guardando_o_andamento_e_sem_duplicar_a_nota() {
+    use crate::nfce::{Situacao, cancelar, consultar, da_venda, emitir};
+    use crate::sessao::entrar;
+
+    let servidor = Arc::new(Mutex::new(Servidor {
+        situacao_da_nota: situacao_da_nota("AUTORIZADO", false),
+        ..Servidor::default()
+    }));
+    let url = subir(servidor.clone());
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true).await.unwrap();
+        let mut dispositivo = Dispositivo { cofre: &cofre, token: &mut token };
+        let operador = entrar(&banco, &mut dispositivo, "maria@loja.com", "certa").await.unwrap();
+
+        // Venda que ainda não subiu: a emissão envia a fila antes de pedir a nota.
+        let venda = crate::fila::enfileirar(&banco, "venda.registrar", 7, json!({"valor": 10})).unwrap();
+        let nota = emitir(&banco, &mut dispositivo, &operador, &venda, Some("529.982.247-25"), Some(" cliente@exemplo.com ")).await.unwrap();
+        assert_eq!(nota.situacao, Situacao::Autorizada);
+        assert_eq!((nota.numero, nota.serie, nota.nfce_id), (Some(500), Some(1), Some(31)));
+        assert!(nota.imprimivel && nota.erros.is_empty() && nota.mensagem.is_none());
+        assert_eq!(crate::fila::resumo(&banco).unwrap().pendentes, 0);
+        {
+            let servidor = servidor.lock().unwrap();
+            assert_eq!(servidor.corpos_de_emissao[0], json!({"cpf": "52998224725", "email": "cliente@exemplo.com"}));
+        }
+
+        // Repetir não chama o servidor: a nota já existe.
+        let repetida = emitir(&banco, &mut dispositivo, &operador, &venda, None, None).await.unwrap();
+        assert_eq!(repetida, nota);
+        assert_eq!(servidor.lock().unwrap().chamadas_de_emissao, 1);
+        assert_eq!(da_venda(&banco, &venda).unwrap().unwrap(), nota);
+
+        // Consulta e cancelamento
+        assert_eq!(consultar(&banco, &mut dispositivo, &operador, &venda).await.unwrap().situacao, Situacao::Autorizada);
+        let curta = cancelar(&banco, &mut dispositivo, &operador, &venda, "curta").await.unwrap_err();
+        assert_eq!(curta.codigo, "justificativa_invalida");
+        let cancelada = cancelar(&banco, &mut dispositivo, &operador, &venda, "Cliente desistiu da compra").await.unwrap();
+        assert_eq!(cancelada.situacao, Situacao::Cancelada);
+        assert_eq!(da_venda(&banco, &venda).unwrap().unwrap().situacao, Situacao::Cancelada);
+    });
+}
+
+#[test]
+fn trata_cada_desfecho_da_emissao_com_mensagem_de_balcao() {
+    use crate::nfce::{Situacao, consultar, emitir};
+    use crate::sessao::entrar;
+
+    let servidor = Arc::new(Mutex::new(Servidor {
+        situacao_da_nota: situacao_da_nota("AUTORIZADO", false),
+        ..Servidor::default()
+    }));
+    let url = subir(servidor.clone());
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true).await.unwrap();
+        let mut dispositivo = Dispositivo { cofre: &cofre, token: &mut token };
+        let operador = entrar(&banco, &mut dispositivo, "maria@loja.com", "certa").await.unwrap();
+        let nova_venda = || crate::fila::enfileirar(&banco, "venda.registrar", 7, json!({"valor": 10})).unwrap();
+
+        // CPF inválido nem sai do computador
+        let venda = nova_venda();
+        let erro = emitir(&banco, &mut dispositivo, &operador, &venda, Some("111.111.111-11"), None).await.unwrap_err();
+        assert_eq!(erro.codigo, "documento_invalido");
+        let erro = emitir(&banco, &mut dispositivo, &operador, &venda, None, Some("sem-arroba")).await.unwrap_err();
+        assert_eq!(erro.codigo, "email_invalido");
+        assert_eq!(servidor.lock().unwrap().chamadas_de_emissao, 0);
+
+        // Recusa do emissor: a nota fica rejeitada com o motivo, e uma nova tentativa pode autorizar
+        servidor.lock().unwrap().emissoes = vec![
+            (422, json!({"sucesso": false, "codigo": "nfce_cadastro_do_produto", "message": "Há produto com cadastro fiscal incompleto nesta venda.",
+                "errors": [["O produto Café não possui um código NCM."], "Outro problema"]})),
+            (200, nfce_autorizada()),
+        ];
+        let rejeitada = emitir(&banco, &mut dispositivo, &operador, &venda, None, None).await.unwrap();
+        assert_eq!(rejeitada.situacao, Situacao::Rejeitada);
+        assert_eq!(rejeitada.codigo.as_deref(), Some("nfce_cadastro_do_produto"));
+        assert_eq!(rejeitada.erros, vec!["O produto Café não possui um código NCM.".to_string(), "Outro problema".to_string()]);
+        let autorizada = emitir(&banco, &mut dispositivo, &operador, &venda, None, None).await.unwrap();
+        assert_eq!((autorizada.situacao, autorizada.tentativas), (Situacao::Autorizada, 2));
+        assert!(autorizada.erros.is_empty() && autorizada.codigo.is_none());
+
+        // SEFAZ fora: sai em contingência e o servidor transmite depois; a consulta acompanha
+        let venda = nova_venda();
+        servidor.lock().unwrap().emissoes = vec![(
+            200,
+            json!({"sucesso": true, "message": "x", "data": {"id": 31, "numero": 501, "serie": 1, "chave": "4".repeat(44), "contingencia": true, "reaproveitada": false, "imprimivel": true}}),
+        )];
+        let contingencia = emitir(&banco, &mut dispositivo, &operador, &venda, None, None).await.unwrap();
+        assert_eq!(contingencia.situacao, Situacao::Contingencia);
+        assert!(contingencia.mensagem.unwrap().contains("contingência"));
+        servidor.lock().unwrap().situacao_da_nota = situacao_da_nota("EM PROCESSAMENTO", true);
+        assert_eq!(consultar(&banco, &mut dispositivo, &operador, &venda).await.unwrap().situacao, Situacao::Contingencia);
+        servidor.lock().unwrap().situacao_da_nota = situacao_da_nota("AUTORIZADO", false);
+        assert_eq!(consultar(&banco, &mut dispositivo, &operador, &venda).await.unwrap().situacao, Situacao::Autorizada);
+
+        // Resultado incerto: nada de tentar por outro caminho; fica marcada para o gerente
+        let venda = nova_venda();
+        servidor.lock().unwrap().emissoes = vec![(409, json!({"codigo": "nfce_resultado_incerto", "message": "x"}))];
+        let erro = emitir(&banco, &mut dispositivo, &operador, &venda, None, None).await.unwrap_err();
+        assert_eq!(erro.codigo, "nfce_resultado_incerto");
+        assert!(erro.mensagem.contains("Chame o gerente"));
+        let guardada = crate::nfce::da_venda(&banco, &venda).unwrap().unwrap();
+        assert_eq!(guardada.situacao, Situacao::Incerta);
+
+        // Bloqueios do servidor deixam a nota pendente, com a orientação
+        let venda = nova_venda();
+        servidor.lock().unwrap().emissoes = vec![(409, json!({"codigo": "nfce_desativada", "message": "A emissão de NFC-e está desativada nas configurações."}))];
+        let erro = emitir(&banco, &mut dispositivo, &operador, &venda, None, None).await.unwrap_err();
+        assert_eq!(erro.codigo, "nfce_desativada");
+        assert_eq!(crate::nfce::da_venda(&banco, &venda).unwrap().unwrap().situacao, Situacao::Pendente);
+
+        // Venda que não existe neste computador
+        let erro = emitir(&banco, &mut dispositivo, &operador, "inexistente", None, None).await.unwrap_err();
+        assert_eq!(erro.codigo, "venda_desconhecida");
     });
 }
 
@@ -1521,5 +1679,94 @@ fn servidor_real_vende_cancela_e_fecha_o_caixa() {
         let r = fila::enviar(&banco, &mut dispositivo).await;
         println!("envio do fechamento: {r:?}");
         despejar(&banco, "final");
+    });
+}
+
+/// Emite a NFC-e de uma venda contra um servidor de verdade (com o IntegraNotas simulado ou o de homologação).
+/// Mesmas variáveis do teste acima; precisa de um código de ativação novo a cada execução.
+/// `PDV_NFCE_CPF` (opcional) vai na nota. O cenário do simulador é escolhido no servidor
+/// (`php artisan integranotas:simular <cenario> --tenant=dev`) antes de rodar.
+#[test]
+#[ignore = "precisa de um servidor ClickFinanças e de um código de ativação"]
+fn servidor_real_emite_a_nfce_da_venda() {
+    use crate::{
+        api::Pessoa,
+        caixa, catalogo, fila, nfce,
+        sessao::entrar,
+        venda::{self, Alcada, EntradaDeVenda, ItemDeEntrada, PagamentoDeEntrada},
+    };
+
+    let variavel = |nome: &str| std::env::var(nome).unwrap_or_else(|_| panic!("defina {nome}"));
+    let (url, codigo, email, senha) = (variavel("PDV_URL"), variavel("PDV_CODIGO"), variavel("PDV_EMAIL"), variavel("PDV_SENHA"));
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, &codigo), "PC de teste NFC-e (Claude)", true).await.unwrap();
+        let mut dispositivo = Dispositivo { cofre: &cofre, token: &mut token };
+        atualizar(&banco, &mut dispositivo).await.unwrap();
+        let sessao = entrar(&banco, &mut dispositivo, &email, &senha).await.unwrap();
+        let operador: Pessoa = sessao.operador.operador.clone();
+        let p = &sessao.operador.permissoes;
+        let alcada = Alcada { aplicar_desconto: p.aplicar_desconto, desconto_maximo: sessao.operador.desconto_maximo_percentual.clone() };
+        catalogo::sincronizar(&banco, &mut dispositivo).await.unwrap();
+
+        let produto: i64 = std::env::var("PDV_PRODUTO").ok().and_then(|id| id.parse().ok()).unwrap_or_else(|| {
+            banco
+                .com(|c| c.query_row("SELECT id FROM catalogo WHERE tipo = 'produto' AND CAST(json_extract(dados,'$.preco') AS REAL) > 0 ORDER BY id LIMIT 1", [], |l| l.get(0)))
+                .unwrap()
+        });
+        let formas = venda::formas(&banco).unwrap();
+        let dinheiro = formas.iter().find(|f| f.tipo.to_uppercase().contains("DINHEIRO")).expect("forma dinheiro");
+        let condicao = dinheiro.condicoes.iter().find(|c| c.parcelas == 1).expect("à vista").id;
+        let itens = vec![ItemDeEntrada { id: produto, quantidade: "1".into(), valor_unitario: None, desconto: None }];
+
+        caixa::abrir(&banco, &operador, "100", None).unwrap();
+        let totais = venda::totais_dos_itens(&banco, &alcada, &itens, None).unwrap();
+        let registrada = venda::registrar(&banco, &operador, &alcada, &EntradaDeVenda {
+            itens,
+            pagamentos: vec![PagamentoDeEntrada { forma_id: dinheiro.id, condicao_id: condicao, valor: totais.liquido.clone() }],
+            valor_entregue: Some("500".into()),
+            desconto: None,
+            vendedor_id: None,
+            observacao: Some("teste da NFC-e".into()),
+            cliente: None,
+        })
+        .unwrap();
+        println!("venda {} total {}", registrada.operacao_id, registrada.total);
+
+        let cpf = std::env::var("PDV_NFCE_CPF").ok();
+        // A emissão sobe a fila sozinha: a venda ainda está só no computador.
+        let nota = nfce::emitir(&banco, &mut dispositivo, &sessao, &registrada.operacao_id, cpf.as_deref(), None).await;
+        println!("emitir: {nota:#?}");
+        println!("fila pendente: {:?}", fila::resumo(&banco).unwrap());
+        let linhas: Vec<(String, Option<String>)> = banco
+            .com(|c| {
+                let mut q = c.prepare("SELECT situacao, resposta FROM fila ORDER BY sequencia")?;
+                let l = q.query_map([], |l| Ok((l.get(0)?, l.get(1)?)))?;
+                l.collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap();
+        println!("fila: {linhas:#?}");
+
+        if let Ok(nota) = nota.as_ref() {
+            if nota.nfce_id.is_some() {
+                println!("consultar: {:#?}", nfce::consultar(&banco, &mut dispositivo, &sessao, &registrada.operacao_id).await);
+                for tipo in ["danfe", "xml"] {
+                    match nfce::arquivo(&banco, &mut dispositivo, &sessao, &registrada.operacao_id, tipo).await {
+                        Ok(bytes) => println!("{tipo}: {} bytes, começa com {:?}", bytes.len(), String::from_utf8_lossy(&bytes[..bytes.len().min(14)])),
+                        Err(erro) => println!("{tipo}: {erro:?}"),
+                    }
+                }
+                if std::env::var("PDV_NFCE_CANCELAR").is_ok() {
+                    println!("cancelar: {:#?}", nfce::cancelar(&banco, &mut dispositivo, &sessao, &registrada.operacao_id, "Teste de cancelamento da NFC-e no PDV desktop").await);
+                }
+            }
+        }
+
+        // Deixa o caixa fechado no servidor: o próximo teste abre o dele sem conflito.
+        let saldo = caixa::resumo(&banco).unwrap().unwrap().valores.map(|v| v.saldo).unwrap_or_else(|| "100".into());
+        println!("fechamento: {:?}", caixa::fechar(&banco, &operador, p.administrador, &saldo, None).map(|f| f.diferenca));
+        println!("envio do fechamento: {:?}", fila::enviar(&banco, &mut dispositivo).await);
     });
 }
