@@ -656,3 +656,144 @@ async fn atualizar_notas_em_contingencia(banco: &Banco, dispositivo: &mut Dispos
         let _ = consultar(banco, dispositivo, sessao, &venda).await;
     }
 }
+
+/// Minutos sem desfecho a partir dos quais uma emissão "em andamento" é tratada como interrompida
+/// (o aplicativo fechou ou a rede caiu no meio da chamada). Repetir é seguro: o servidor não duplica a nota.
+const MINUTOS_PARA_INTERROMPIDA: i64 = 2;
+
+/// Por que a nota está na central e o que o operador pode fazer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Motivo {
+    /// Não saiu (sem conexão, venda sem subir): pode tentar de novo.
+    NaoSaiu,
+    /// A chamada ficou pela metade: pode tentar de novo, sem risco de duplicar.
+    Interrompida,
+    /// A SEFAZ recusou: corrigir o cadastro e tentar de novo.
+    Rejeitada,
+    /// Ninguém sabe se saiu: só o gerente resolve, no painel web.
+    Incerta,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Pendencia {
+    pub venda: String,
+    pub numero_local: i64,
+    pub ocorrido_em: String,
+    pub total: String,
+    pub motivo: Motivo,
+    pub mensagem: Option<String>,
+    pub erros: Vec<String>,
+    pub tentativas: i64,
+    pub cpf: Option<String>,
+    pub email: Option<String>,
+    pub atualizado_em: String,
+    /// Dá para tentar de novo sozinho (`incerta` não: precisa do gerente).
+    pub pode_tentar_de_novo: bool,
+}
+
+/// Notas deste computador que não chegaram a bom termo, da mais antiga para a mais nova. Só lê o banco local.
+pub fn pendencias(banco: &Banco) -> Resultado<Vec<Pendencia>> {
+    banco.com(|conexao| {
+        let mut consulta = conexao.prepare(
+            "SELECT n.venda, n.situacao, n.mensagem, n.erros, n.tentativas, n.cpf, n.email, n.atualizado_em,
+                    f.sequencia, COALESCE(json_extract(f.operacao, '$.ocorrido_em'), ''),
+                    COALESCE(json_extract(f.operacao, '$.dados.valor'), '0.00'),
+                    (julianday('now') - julianday(n.atualizado_em)) * 1440.0
+             FROM nfce n LEFT JOIN fila f ON f.id = n.venda
+             WHERE n.situacao IN ('pendente', 'emitindo', 'rejeitada', 'incerta')
+             ORDER BY n.atualizado_em",
+        )?;
+        let linhas = consulta.query_map([], |linha| {
+            let situacao = Situacao::de(&linha.get::<_, String>(1)?);
+            let minutos: Option<f64> = linha.get(11)?;
+            let erros: String = linha.get(3)?;
+            Ok((situacao, minutos.unwrap_or(f64::MAX), Pendencia {
+                venda: linha.get(0)?,
+                numero_local: linha.get::<_, Option<i64>>(8)?.unwrap_or(0),
+                ocorrido_em: linha.get(9)?,
+                total: linha.get(10)?,
+                motivo: Motivo::NaoSaiu,
+                mensagem: linha.get(2)?,
+                erros: serde_json::from_str(&erros).unwrap_or_default(),
+                tentativas: linha.get(4)?,
+                cpf: linha.get(5)?,
+                email: linha.get(6)?,
+                atualizado_em: linha.get(7)?,
+                pode_tentar_de_novo: true,
+            }))
+        })?;
+        let mut pendencias = Vec::new();
+        for linha in linhas {
+            let (situacao, minutos, mut pendencia) = linha?;
+            pendencia.motivo = match situacao {
+                Situacao::Rejeitada => Motivo::Rejeitada,
+                Situacao::Incerta => Motivo::Incerta,
+                Situacao::Emitindo if minutos >= MINUTOS_PARA_INTERROMPIDA as f64 => Motivo::Interrompida,
+                // Emissão que ainda está rodando agora não é pendência.
+                Situacao::Emitindo => continue,
+                _ => Motivo::NaoSaiu,
+            };
+            pendencia.pode_tentar_de_novo = pendencia.motivo != Motivo::Incerta;
+            pendencias.push(pendencia);
+        }
+        Ok(pendencias)
+    })
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ResultadoDoReenvio {
+    pub tentadas: usize,
+    pub emitidas: usize,
+    pub rejeitadas: usize,
+    /// Falharam por rede ou bloqueio e continuam na central.
+    pub falharam: usize,
+    /// Parou no meio porque o servidor não respondeu: o resto fica para depois.
+    pub interrompido: bool,
+    pub mensagem: String,
+}
+
+/// Tenta de novo, uma a uma, as notas que não saíram ou ficaram pela metade. As rejeitadas ficam de fora (precisam de
+/// correção antes) e as incertas também (só o gerente libera). Para na primeira falta de conexão.
+pub async fn reenviar_pendentes(
+    banco: &Banco,
+    dispositivo: &mut Dispositivo<'_>,
+    sessao: &SessaoAberta,
+) -> Resultado<(ResultadoDoReenvio, Vec<String>)> {
+    let alvo: Vec<Pendencia> = pendencias(banco)?
+        .into_iter()
+        .filter(|pendencia| matches!(pendencia.motivo, Motivo::NaoSaiu | Motivo::Interrompida))
+        .collect();
+    let mut resultado = ResultadoDoReenvio::default();
+    let mut emitidas = Vec::new();
+    for pendencia in alvo {
+        resultado.tentadas += 1;
+        match emitir(banco, dispositivo, sessao, &pendencia.venda, pendencia.cpf.as_deref(), pendencia.email.as_deref(), None).await {
+            Ok(nota) if nota.situacao == Situacao::Rejeitada => resultado.rejeitadas += 1,
+            Ok(nota) if nota.situacao.tem_nota() => {
+                resultado.emitidas += 1;
+                emitidas.push(nota.venda);
+            }
+            Ok(_) => resultado.falharam += 1,
+            Err(erro) => {
+                resultado.falharam += 1;
+                if matches!(erro.codigo.as_str(), "sem_conexao" | "sem_resposta") {
+                    resultado.interrompido = true;
+                    break;
+                }
+            }
+        }
+    }
+    resultado.mensagem = if resultado.tentadas == 0 {
+        "Nenhuma NFC-e para tentar de novo.".into()
+    } else {
+        format!(
+            "{} emitida(s), {} rejeitada(s), {} que não saiu(saíram){}.",
+            resultado.emitidas,
+            resultado.rejeitadas,
+            resultado.falharam,
+            if resultado.interrompido { "; parei porque o servidor não respondeu" } else { "" }
+        )
+    };
+    Ok((resultado, emitidas))
+}

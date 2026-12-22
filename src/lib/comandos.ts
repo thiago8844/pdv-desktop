@@ -385,3 +385,30 @@ export type ResultadoDaConsulta = { ok: boolean; mensagem: string; status: strin
 export const situacaoDaContingencia = () => invoke<SituacaoDaContingencia>("situacao_da_contingencia");
 export const transmitirContingencia = () => invoke<ResultadoDaTransmissao>("transmitir_contingencia");
 export const consultarContingencia = (id: number) => invoke<ResultadoDaConsulta>("consultar_contingencia", { id });
+
+export type MotivoDaPendencia = "nao_saiu" | "interrompida" | "rejeitada" | "incerta";
+export type PendenciaFiscal = {
+  venda: string;
+  numero_local: number;
+  ocorrido_em: string;
+  total: string;
+  motivo: MotivoDaPendencia;
+  mensagem: string | null;
+  erros: string[];
+  tentativas: number;
+  cpf: string | null;
+  email: string | null;
+  atualizado_em: string;
+  pode_tentar_de_novo: boolean;
+};
+export type ResultadoDoReenvio = {
+  tentadas: number;
+  emitidas: number;
+  rejeitadas: number;
+  falharam: number;
+  interrompido: boolean;
+  mensagem: string;
+};
+
+export const pendenciasFiscais = () => invoke<PendenciaFiscal[]>("pendencias_fiscais");
+export const reenviarNfcePendentes = () => invoke<ResultadoDoReenvio>("reenviar_nfce_pendentes");

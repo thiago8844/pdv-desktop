@@ -52,6 +52,7 @@ export const ATALHOS = {
   sangria: { teclas: ["Alt+S"], rotulo: "Sangria", grupo: "Caixa" },
   suprimento: { teclas: ["Alt+U"], rotulo: "Suprimento", grupo: "Caixa" },
   contingencia: { teclas: ["Alt+K"], rotulo: "Notas em contingência (transmitir)", grupo: "Caixa" },
+  pendenciasFiscais: { teclas: ["Alt+G"], rotulo: "NFC-e com pendência (tentar de novo)", grupo: "Caixa" },
   fecharCaixa: { teclas: ["Alt+F"], rotulo: "Fechar o caixa", grupo: "Caixa" },
 
   ajuda: { teclas: ["F1"], rotulo: "Mostrar e esconder esta ajuda", grupo: "Geral" },

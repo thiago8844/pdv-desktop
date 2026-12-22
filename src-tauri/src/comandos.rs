@@ -278,6 +278,33 @@ pub async fn emitir_nfce(
     .await
 }
 
+/// Notas deste computador que não chegaram a bom termo (só lê o banco local, não depende da internet).
+#[tauri::command]
+pub fn pendencias_fiscais(app: State<'_, Aplicacao>) -> Resultado<Vec<nfce::Pendencia>> {
+    nfce::pendencias(&app.banco)
+}
+
+/// Tenta de novo, em fila, as NFC-e que não saíram. Guarda DANFE e XML das que saíram.
+#[tauri::command]
+pub async fn reenviar_nfce_pendentes(app: State<'_, Aplicacao>) -> Resultado<nfce::ResultadoDoReenvio> {
+    let pasta = app.pasta.clone();
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let Memoria { token, sessao } = &mut *memoria;
+        let aberta = sessao::exigir_logado(sessao.as_ref())?;
+        let mut dispositivo = Dispositivo { cofre: &CofreDoSistema, token };
+        let (resultado, emitidas) = nfce::reenviar_pendentes(&banco, &mut dispositivo, aberta).await?;
+        for venda in emitidas {
+            nfce::guardar_arquivos(&banco, &mut dispositivo, aberta, &pasta, &venda).await;
+        }
+        Ok(resultado)
+    })
+    .await
+}
+
 /// Baixa o DANFE da nota (se ainda não estiver no computador) e o abre no leitor de PDF do sistema, de onde o
 /// operador imprime na impressora que quiser. Devolve o caminho do arquivo.
 #[tauri::command]

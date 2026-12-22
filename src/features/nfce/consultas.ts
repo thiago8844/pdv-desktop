@@ -1,6 +1,6 @@
 import { queryOptions } from "@tanstack/react-query";
 
-import { lerConfiguracaoNfce, situacaoDaContingencia } from "@/lib/comandos";
+import { lerConfiguracaoNfce, pendenciasFiscais, situacaoDaContingencia } from "@/lib/comandos";
 
 // Fica no servidor: sem internet a tela avisa em vez de mostrar um valor velho.
 export const consultaDaConfiguracaoNfce = queryOptions({
@@ -16,4 +16,11 @@ export const consultaDaContingencia = queryOptions({
   retry: false,
   refetchInterval: 3 * 60 * 1000,
   refetchOnWindowFocus: true,
+});
+
+/** Só lê o banco do computador: pode ser frequente e funciona sem internet. */
+export const consultaDasPendenciasFiscais = queryOptions({
+  queryKey: ["nfce", "pendencias"],
+  queryFn: pendenciasFiscais,
+  refetchInterval: 30 * 1000,
 });

@@ -79,6 +79,8 @@ pub fn run() {
             comandos::vendedores_do_catalogo,
             comandos::buscar_clientes,
             comandos::vendas_do_caixa,
+            comandos::pendencias_fiscais,
+            comandos::reenviar_nfce_pendentes,
             comandos::cancelar_venda,
             comandos::cadastrar_cliente,
             comandos::cadastros_de_clientes,

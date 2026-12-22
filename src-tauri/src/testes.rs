@@ -747,6 +747,77 @@ fn trata_cada_desfecho_da_emissao_com_mensagem_de_balcao() {
 }
 
 #[test]
+fn central_de_pendencias_lista_o_que_nao_saiu_e_reenvia_so_o_que_pode() {
+    use crate::nfce::{Motivo, Situacao, da_venda, emitir, pendencias, reenviar_pendentes};
+    use crate::sessao::entrar;
+
+    let servidor = Arc::new(Mutex::new(Servidor { situacao_da_nota: situacao_da_nota("AUTORIZADO", false), ..Servidor::default() }));
+    let url = subir(servidor.clone());
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true).await.unwrap();
+        let mut dispositivo = Dispositivo { cofre: &cofre, token: &mut token };
+        let operador = entrar(&banco, &mut dispositivo, "maria@loja.com", "certa").await.unwrap();
+        let nova_venda = |valor: &str| crate::fila::enfileirar(&banco, "venda.registrar", 7, json!({"valor": valor})).unwrap();
+
+        assert!(pendencias(&banco).unwrap().is_empty());
+
+        // 1) rejeitada pela SEFAZ, 2) resultado incerto, 3) bloqueio do servidor (não saiu)
+        let rejeitada = nova_venda("10.00");
+        let incerta = nova_venda("20.00");
+        let nao_saiu = nova_venda("30.00");
+        servidor.lock().unwrap().emissoes = vec![
+            (422, json!({"sucesso": false, "codigo": "nfce_cadastro_do_produto", "message": "Cadastro incompleto.", "errors": ["Sem NCM."]})),
+            (409, json!({"codigo": "nfce_resultado_incerto", "message": "x"})),
+            (409, json!({"codigo": "nfce_desativada", "message": "Desativada."})),
+        ];
+        emitir(&banco, &mut dispositivo, &operador, &rejeitada, Some("529.982.247-25"), None, None).await.unwrap();
+        emitir(&banco, &mut dispositivo, &operador, &incerta, None, None, None).await.unwrap_err();
+        emitir(&banco, &mut dispositivo, &operador, &nao_saiu, None, Some("a@b.com"), None).await.unwrap_err();
+
+        // 4) emissão interrompida: gravada como "emitindo" há mais de 2 minutos; uma recente não conta
+        let interrompida = nova_venda("40.00");
+        let recente = nova_venda("50.00");
+        for (venda, quando) in [(&interrompida, "2020-01-01T10:00:00-03:00"), (&recente, "2999-01-01T10:00:00-03:00")] {
+            banco
+                .com(|c| c.execute("INSERT INTO nfce (venda, situacao, atualizado_em) VALUES (?1, 'emitindo', ?2)", rusqlite::params![venda, quando]))
+                .unwrap();
+        }
+
+        let lista = pendencias(&banco).unwrap();
+        let motivo = |venda: &str| lista.iter().find(|p| p.venda == venda).map(|p| (p.motivo, p.pode_tentar_de_novo));
+        assert_eq!(lista.len(), 4);
+        assert_eq!(motivo(&rejeitada), Some((Motivo::Rejeitada, true)));
+        assert_eq!(motivo(&incerta), Some((Motivo::Incerta, false)));
+        assert_eq!(motivo(&nao_saiu), Some((Motivo::NaoSaiu, true)));
+        assert_eq!(motivo(&interrompida), Some((Motivo::Interrompida, true)));
+        assert_eq!(motivo(&recente), None);
+        let da_rejeitada = lista.iter().find(|p| p.venda == rejeitada).unwrap();
+        assert_eq!((da_rejeitada.total.as_str(), da_rejeitada.erros.clone()), ("10.00", vec!["Sem NCM.".to_string()]));
+        assert_eq!(da_rejeitada.cpf.as_deref(), Some("52998224725"));
+
+        // Reenvio em massa: só "não saiu" e "interrompida", com o e-mail guardado; rejeitada e incerta ficam
+        servidor.lock().unwrap().emissoes.clear();
+        let antes = servidor.lock().unwrap().chamadas_de_emissao;
+        let (resultado, emitidas) = reenviar_pendentes(&banco, &mut dispositivo, &operador).await.unwrap();
+        assert_eq!((resultado.tentadas, resultado.emitidas, resultado.rejeitadas, resultado.falharam), (2, 2, 0, 0));
+        assert_eq!(emitidas.len(), 2);
+        assert_eq!(servidor.lock().unwrap().chamadas_de_emissao - antes, 2);
+        assert_eq!(servidor.lock().unwrap().corpos_de_emissao[4]["email"], json!("a@b.com"));
+        assert_eq!(da_venda(&banco, &nao_saiu).unwrap().unwrap().situacao, Situacao::Autorizada);
+        let restantes: Vec<_> = pendencias(&banco).unwrap().into_iter().map(|p| p.motivo).collect();
+        assert_eq!(restantes, vec![Motivo::Rejeitada, Motivo::Incerta]);
+
+        // Nada a tentar: não chama o servidor
+        let (vazio, _) = reenviar_pendentes(&banco, &mut dispositivo, &operador).await.unwrap();
+        assert_eq!(vazio.tentadas, 0);
+        assert_eq!(vazio.mensagem, "Nenhuma NFC-e para tentar de novo.");
+    });
+}
+
+#[test]
 fn guarda_o_danfe_e_o_xml_no_computador_e_reabre_sem_baixar_de_novo() {
     use crate::nfce::{danfe_em_disco, emitir, guardar_arquivos};
     use crate::sessao::entrar;
@@ -1882,6 +1953,7 @@ fn servidor_real_emite_a_nfce_da_venda() {
             }
         }
 
+        println!("pendências: {:?}", nfce::pendencias(&banco).map(|l| l.into_iter().map(|p| (p.motivo, p.mensagem)).collect::<Vec<_>>()));
         println!("contingência da empresa: {:?}", nfce::situacao_da_contingencia(&banco, &mut dispositivo, &sessao).await);
         if std::env::var("PDV_NFCE_TRANSMITIR").is_ok() {
             println!("transmitir: {:?}", nfce::transmitir_contingencia(&banco, &mut dispositivo, &sessao).await);

@@ -10,6 +10,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 
 import { queryClient } from "@/app/consultas";
+import { FaixaDePendencias } from "@/features/nfce/CentralDePendencias";
 import { FaixaDeContingencia } from "@/features/nfce/CentralDeContingencia";
 import { TelaAtivacao } from "@/features/ativacao/TelaAtivacao";
 import { consultaDaSessao } from "@/features/login/consultas";
@@ -27,6 +28,7 @@ function Raiz() {
   return (
     <>
       {sessao && <FaixaDeContingencia />}
+      {sessao && <FaixaDePendencias />}
       <Outlet />
     </>
   );
