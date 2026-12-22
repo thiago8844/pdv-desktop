@@ -1,22 +1,16 @@
-// @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { AvisoFiscalDoProduto } from "./AvisoFiscalDoProduto";
-
-afterEach(cleanup);
+import { mensagemFiscalDoProduto } from "./AvisoFiscalDoProduto";
 
 const incompletos = [{ id: 12, nome: "Café", problemas: ["Sem código NCM.", "Sem origem da mercadoria."] }];
 
 describe("aviso fiscal do produto", () => {
-  it("lista o que falta no produto incompleto", () => {
-    render(<AvisoFiscalDoProduto produto={12} incompletos={incompletos} />);
-    expect(screen.getByRole("status").textContent).toContain("Sem código NCM. Sem origem da mercadoria.");
-    expect(screen.getByRole("status").textContent).toContain("A venda segue");
+  it("monta a mensagem com o que falta", () => {
+    expect(mensagemFiscalDoProduto(12, incompletos)).toContain("Sem código NCM. Sem origem da mercadoria.");
+    expect(mensagemFiscalDoProduto(12, incompletos)).toContain("A venda segue");
   });
 
-  it("não mostra nada para produto em ordem", () => {
-    const { container } = render(<AvisoFiscalDoProduto produto={99} incompletos={incompletos} />);
-    expect(container.textContent).toBe("");
+  it("produto em ordem não tem aviso", () => {
+    expect(mensagemFiscalDoProduto(99, incompletos)).toBeNull();
   });
 });

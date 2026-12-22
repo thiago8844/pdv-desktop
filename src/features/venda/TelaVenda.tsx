@@ -17,7 +17,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useAtalho } from "@/features/atalhos/contexto";
-import { AvisoFiscalDoProduto } from "@/features/nfce/AvisoFiscalDoProduto";
+import { mensagemFiscalDoProduto } from "@/features/nfce/AvisoFiscalDoProduto";
+import { AvisosDoItem } from "./AvisosDoItem";
 import { consultaDosProdutosIncompletos } from "@/features/nfce/consultas";
 import { NfceDaVenda } from "@/features/nfce/NfceDaVenda";
 import { Tecla } from "@/features/atalhos/Tecla";
@@ -548,6 +549,7 @@ export function TelaVenda() {
                 const subtotal = subtotalDaLinha(linha);
                 const preco = precoDaLinha(linha);
                 const id = linha.produto.id;
+                const mensagemFiscal = mensagemFiscalDoProduto(id, incompletos);
                 return (
                   <TableRow
                     key={id}
@@ -557,15 +559,20 @@ export function TelaVenda() {
                     onClick={() => setSelecionado(id)}
                     onFocusCapture={() => setSelecionado(id)}
                   >
-                    <TableCell>
-                      {linha.produto.nome}
+                    <TableCell className="w-full max-w-0 whitespace-normal break-words">
+                      <span className="inline-flex max-w-full items-start">
+                        <span className="min-w-0 break-words [overflow-wrap:anywhere]">{linha.produto.nome}</span>
+                        <AvisosDoItem
+                          rotulo={linha.produto.nome}
+                          mensagens={[
+                            ...(passaDoSaldo(linha)
+                              ? [`Acima do saldo informado (${quantidadeEmTexto(linha.produto.saldo ?? "0")}). A venda segue, mas confira o estoque.`]
+                              : []),
+                            ...(mensagemFiscal ? [mensagemFiscal] : []),
+                          ]}
+                        />
+                      </span>
                       {linha.produto.unidade && <span className="ml-2 text-xs text-muted-foreground">{linha.produto.unidade}</span>}
-                      <AvisoFiscalDoProduto produto={id} incompletos={incompletos} />
-                      {passaDoSaldo(linha) && (
-                        <span className="block text-xs text-amber-700" role="status">
-                          Acima do saldo informado ({quantidadeEmTexto(linha.produto.saldo ?? "0")}). A venda segue, mas confira o estoque.
-                        </span>
-                      )}
                     </TableCell>
                     <TableCell>
                       <Input
