@@ -44,6 +44,8 @@ pub struct Abertura {
     pub permitir_desconto: bool,
     /// Quando imprimir o comprovante da venda.
     pub comprovante: configuracao::Comprovante,
+    /// Quando emitir a NFC-e da venda: nunca, perguntando ou sempre.
+    pub nfce: configuracao::PoliticaNfce,
 }
 
 pub fn atual(banco: &Banco) -> Resultado<Option<CaixaAberto>> {
@@ -64,6 +66,7 @@ pub fn opcoes_de_abertura(banco: &Banco) -> Resultado<Abertura> {
         exigir_justificativa_diferenca: operacao.exigir_justificativa_diferenca,
         permitir_desconto: operacao.permitir_desconto,
         comprovante: configuracao.comprovante,
+        nfce: configuracao.nfce,
     })
 }
 

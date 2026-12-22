@@ -112,6 +112,7 @@ export type Abertura = {
   /** O PDV permite desconto (o operador ainda precisa da permissão dele). */
   permitir_desconto: boolean;
   comprovante: Comprovante;
+  nfce: PoliticaNfce;
 };
 
 export type ValoresDoCaixa = {

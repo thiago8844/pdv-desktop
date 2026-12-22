@@ -6,6 +6,8 @@ import { centavosDe, emReais } from "./calculos";
 
 export type ReciboDaVenda = VendaRegistrada & {
   cliente: string | null;
+  /** Documento do cliente: vira o CPF da NFC-e se o operador não digitar outro. */
+  clienteDocumento: string | null;
   operador: string;
   empresa: string | null;
   documento: string | null;

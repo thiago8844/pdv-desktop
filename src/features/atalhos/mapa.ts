@@ -43,6 +43,7 @@ export const ATALHOS = {
   combinarFormas: { teclas: ["F9"], rotulo: "Combinar com outra forma de pagamento", grupo: "Pagamento" },
   dinheiroRecebido: { teclas: ["F10"], rotulo: "Dinheiro recebido (troco)", grupo: "Pagamento" },
   finalizar: { teclas: ["F12", "Ctrl+Enter"], rotulo: "Finalizar a venda", grupo: "Pagamento" },
+  emitirNfce: { teclas: ["Alt+N"], rotulo: "Emitir a NFC-e da venda registrada", grupo: "Pagamento" },
   imprimir: { teclas: ["Ctrl+P"], rotulo: "Imprimir o comprovante da venda registrada", grupo: "Pagamento" },
 
   vendasDoCaixa: { teclas: ["Alt+V"], rotulo: "Vendas do caixa (cancelar venda)", grupo: "Caixa" },

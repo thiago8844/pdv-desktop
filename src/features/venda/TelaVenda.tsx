@@ -17,6 +17,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useAtalho } from "@/features/atalhos/contexto";
+import { NfceDaVenda } from "@/features/nfce/NfceDaVenda";
 import { Tecla } from "@/features/atalhos/Tecla";
 import { estaDigitando, temJanelaAberta } from "@/features/atalhos/teclas";
 import { consultaDaAbertura, consultaDaFila, consultaDasVendasDoCaixa, consultaDoResumo } from "@/features/caixa/consultas";
@@ -190,6 +191,7 @@ export function TelaVenda() {
       setRecibo({
         ...registrada,
         cliente: cliente?.nome ?? null,
+        clienteDocumento: cliente?.documento ?? null,
         operador: sessao?.operador.nome ?? "",
         empresa: empresa?.nome_fantasia ?? empresa?.razao_social ?? null,
         documento: empresa?.cnpj ?? null,
@@ -872,6 +874,13 @@ export function TelaVenda() {
                 </>
               )}
             </dl>
+          )}
+          {recibo && (
+            <NfceDaVenda
+              venda={recibo.operacao_id}
+              politica={abertura?.nfce ?? "nfc_nao"}
+              documentoDoCliente={recibo.clienteDocumento}
+            />
           )}
           <DialogFooter>
             {impressao !== "DESATIVADO" && (
