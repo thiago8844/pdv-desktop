@@ -65,6 +65,7 @@ pub fn run() {
             comandos::nota_da_venda,
             comandos::consultar_nfce,
             comandos::cancelar_nfce,
+            comandos::produtos_fiscais_incompletos,
             comandos::estado_do_caixa,
             comandos::opcoes_de_abertura,
             comandos::abrir_caixa,

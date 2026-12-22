@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{
-    api::{Api, ConfiguracaoNfce, NotaEmitida, RecusaDaNfce, ResultadoDaConsulta, ResultadoDaTransmissao, SituacaoDaContingencia, SituacaoDaNota},
+    api::{Api, ConfiguracaoNfce, ProdutoIncompleto, ProdutosIncompletos, NotaEmitida, RecusaDaNfce, ResultadoDaConsulta, ResultadoDaTransmissao, SituacaoDaContingencia, SituacaoDaNota},
     ativacao::{self, Dispositivo},
     banco::Banco,
     cliente,
@@ -705,6 +705,8 @@ pub struct Pendencia {
     pub ocorrido_em: String,
     pub total: String,
     pub motivo: Motivo,
+    /// Código do servidor (`nfce_certificado`, `nfce_token_invalido`...): decide a orientação na tela.
+    pub codigo: Option<String>,
     pub mensagem: Option<String>,
     pub erros: Vec<String>,
     pub tentativas: i64,
@@ -721,7 +723,7 @@ pub struct Pendencia {
 pub fn pendencias(banco: &Banco) -> Resultado<Vec<Pendencia>> {
     let mut pendencias = banco.com(|conexao| {
         let mut consulta = conexao.prepare(
-            "SELECT n.venda, n.situacao, n.mensagem, n.erros, n.tentativas, n.cpf, n.email, n.atualizado_em,
+            "SELECT n.venda, n.situacao, n.codigo, n.mensagem, n.erros, n.tentativas, n.cpf, n.email, n.atualizado_em,
                     f.sequencia, COALESCE(json_extract(f.operacao, '$.ocorrido_em'), ''),
                     COALESCE(json_extract(f.operacao, '$.dados.valor'), '0.00'),
                     (julianday('now') - julianday(n.atualizado_em)) * 1440.0,
@@ -732,21 +734,22 @@ pub fn pendencias(banco: &Banco) -> Resultado<Vec<Pendencia>> {
         )?;
         let linhas = consulta.query_map([], |linha| {
             let situacao = Situacao::de(&linha.get::<_, String>(1)?);
-            let minutos: Option<f64> = linha.get(11)?;
-            let erros: String = linha.get(3)?;
+            let minutos: Option<f64> = linha.get(12)?;
+            let erros: String = linha.get(4)?;
             Ok((situacao, minutos.unwrap_or(f64::MAX), Pendencia {
                 venda: linha.get(0)?,
-                numero_local: linha.get::<_, Option<i64>>(8)?.unwrap_or(0),
-                ocorrido_em: linha.get(9)?,
-                total: linha.get(10)?,
+                numero_local: linha.get::<_, Option<i64>>(9)?.unwrap_or(0),
+                ocorrido_em: linha.get(10)?,
+                total: linha.get(11)?,
                 motivo: Motivo::NaoSaiu,
-                mensagem: linha.get(2)?,
+                codigo: linha.get(2)?,
+                mensagem: linha.get(3)?,
                 erros: serde_json::from_str(&erros).unwrap_or_default(),
-                tentativas: linha.get(4)?,
-                cpf: linha.get(5)?,
-                email: linha.get(6)?,
-                atualizado_em: linha.get(7)?,
-                horas: linha.get::<_, Option<f64>>(12)?.unwrap_or(0.0).max(0.0) as i64,
+                tentativas: linha.get(5)?,
+                cpf: linha.get(6)?,
+                email: linha.get(7)?,
+                atualizado_em: linha.get(8)?,
+                horas: linha.get::<_, Option<f64>>(13)?.unwrap_or(0.0).max(0.0) as i64,
                 pode_tentar_de_novo: true,
             }))
         })?;
@@ -796,6 +799,7 @@ fn vendas_sem_nota(banco: &Banco) -> Resultado<Vec<Pendencia>> {
                 numero_local: linha.get(1)?,
                 total: linha.get(3)?,
                 motivo: Motivo::SemNota,
+                codigo: None,
                 mensagem: None,
                 erros: Vec::new(),
                 tentativas: 0,
@@ -866,4 +870,31 @@ pub async fn reenviar_pendentes(
         )
     };
     Ok((resultado, emitidas))
+}
+
+const PRODUTOS_INCOMPLETOS: &str = "nfce_produtos_incompletos";
+
+/// Produtos que a NFC-e rejeitaria por cadastro fiscal incompleto, para avisar antes da venda. Pergunta ao servidor e
+/// guarda a resposta; sem conexão (ou com erro), vale a última lista guardada. Política "sem NFC-e": nada a avisar.
+pub async fn produtos_incompletos(
+    banco: &Banco,
+    dispositivo: &mut Dispositivo<'_>,
+    sessao: &SessaoAberta,
+) -> Resultado<Vec<ProdutoIncompleto>> {
+    if configuracao::ler(banco)?.nfce == PoliticaNfce::Nao {
+        return Ok(Vec::new());
+    }
+    let api = &Api::nova(&ativacao::vinculo(banco)?.url)?;
+    let operador = sessao.token_do_operador();
+    let resposta = dispositivo
+        .chamar(banco, api, |token| async move { api.nfce_produtos_incompletos(&token, operador).await })
+        .await;
+    match resposta {
+        Ok(lista) => {
+            banco.gravar(PRODUTOS_INCOMPLETOS, &lista)?;
+            Ok(lista.produtos)
+        }
+        // Aviso é cortesia: nunca atrapalha a venda.
+        Err(_) => Ok(banco.ler::<ProdutosIncompletos>(PRODUTOS_INCOMPLETOS)?.unwrap_or_default().produtos),
+    }
 }

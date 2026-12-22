@@ -399,6 +399,21 @@ pub async fn consultar_nfce(app: State<'_, Aplicacao>, venda: String) -> Resulta
     .await
 }
 
+/// Produtos com cadastro fiscal incompleto (aviso antes da venda). Nunca falha: sem rede, vale a última lista.
+#[tauri::command]
+pub async fn produtos_fiscais_incompletos(app: State<'_, Aplicacao>) -> Resultado<Vec<crate::api::ProdutoIncompleto>> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let Memoria { token, sessao } = &mut *memoria;
+        let aberta = sessao::exigir_logado(sessao.as_ref())?;
+        nfce::produtos_incompletos(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token }, aberta).await
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn cancelar_nfce(app: State<'_, Aplicacao>, venda: String, justificativa: String) -> Resultado<NotaLocal> {
     let pasta = app.pasta.clone();

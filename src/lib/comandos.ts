@@ -395,6 +395,7 @@ export type PendenciaFiscal = {
   ocorrido_em: string;
   total: string;
   motivo: MotivoDaPendencia;
+  codigo: string | null;
   mensagem: string | null;
   erros: string[];
   tentativas: number;
@@ -416,3 +417,7 @@ export type ResultadoDoReenvio = {
 
 export const pendenciasFiscais = () => invoke<PendenciaFiscal[]>("pendencias_fiscais");
 export const reenviarNfcePendentes = () => invoke<ResultadoDoReenvio>("reenviar_nfce_pendentes");
+
+export type ProdutoFiscalIncompleto = { id: number; nome: string; problemas: string[] };
+/** Produtos que a NFC-e rejeitaria por cadastro fiscal incompleto. Nunca falha: sem rede, vale a última lista. */
+export const produtosFiscaisIncompletos = () => invoke<ProdutoFiscalIncompleto[]>("produtos_fiscais_incompletos");

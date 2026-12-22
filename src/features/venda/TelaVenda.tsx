@@ -17,6 +17,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useAtalho } from "@/features/atalhos/contexto";
+import { AvisoFiscalDoProduto } from "@/features/nfce/AvisoFiscalDoProduto";
+import { consultaDosProdutosIncompletos } from "@/features/nfce/consultas";
 import { NfceDaVenda } from "@/features/nfce/NfceDaVenda";
 import { Tecla } from "@/features/atalhos/Tecla";
 import { estaDigitando, temJanelaAberta } from "@/features/atalhos/teclas";
@@ -99,6 +101,8 @@ export function TelaVenda() {
   const [vendedorAberto, setVendedorAberto] = useState(false);
   const [limpando, setLimpando] = useState(false);
 
+  // Aviso, nunca bloqueio: a venda segue e a nota é que seria rejeitada.
+  const { data: incompletos = [] } = useQuery(consultaDosProdutosIncompletos);
   const { data: formas = [] } = useQuery(consultaDasFormas);
   const { data: vendedores = [] } = useQuery(consultaDosVendedores);
   // Começa sempre com uma forma (dinheiro, se houver), também depois de cada venda.
@@ -574,6 +578,7 @@ export function TelaVenda() {
                     <TableCell>
                       {linha.produto.nome}
                       {linha.produto.unidade && <span className="ml-2 text-xs text-muted-foreground">{linha.produto.unidade}</span>}
+                      <AvisoFiscalDoProduto produto={id} incompletos={incompletos} />
                       {passaDoSaldo(linha) && (
                         <span className="block text-xs text-amber-700" role="status">
                           Acima do saldo informado ({quantidadeEmTexto(linha.produto.saldo ?? "0")}). A venda segue, mas confira o estoque.

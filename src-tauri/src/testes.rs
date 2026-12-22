@@ -59,6 +59,7 @@ struct Servidor {
     expirar_cursor: bool,
     /// Configuração da NFC-e que `GET /nfce/configuracao` devolve (o `PUT` a altera).
     nfce: Value,
+    incompletos: Value,
     /// Respostas que `POST /vendas/{id}/nfce` dá, em ordem (a última se repete); sem nenhuma, autoriza a nota 500.
     emissoes: Vec<(u16, Value)>,
     chamadas_de_emissao: usize,
@@ -168,6 +169,13 @@ impl Servidor {
                 let mut situacao = self.situacao_da_nota.clone();
                 situacao["status"] = json!("CANCELADO");
                 (200, situacao)
+            }
+            "GET /api/pdv/v1/nfce/produtos-incompletos" => {
+                if self.incompletos.is_null() {
+                    (500, json!({"message": "erro"}))
+                } else {
+                    (200, self.incompletos.clone())
+                }
             }
             "GET /api/pdv/v1/nfce/configuracao" => (200, self.nfce.clone()),
             "PUT /api/pdv/v1/nfce/configuracao" => {
@@ -940,6 +948,42 @@ fn com_nota_automatica_a_venda_sem_tentativa_vira_pendencia_e_sai_no_reenvio() {
         assert_eq!(emitidas, vec![antiga.clone()]);
         assert_eq!(da_venda(&banco, &antiga).unwrap().unwrap().situacao, Situacao::Autorizada);
         assert!(pendencias(&banco).unwrap().is_empty());
+    });
+}
+
+#[test]
+fn avisa_dos_produtos_sem_cadastro_fiscal_e_lembra_a_ultima_lista_sem_rede() {
+    use crate::configuracao::{self, PoliticaNfce};
+    use crate::nfce::produtos_incompletos;
+    use crate::sessao::entrar;
+
+    let servidor = Arc::new(Mutex::new(Servidor {
+        incompletos: json!({"verificados": 40, "produtos": [{"id": 12, "nome": "Café", "problemas": ["Sem código NCM."]}]}),
+        ..Servidor::default()
+    }));
+    let url = subir(servidor.clone());
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true).await.unwrap();
+        let mut dispositivo = Dispositivo { cofre: &cofre, token: &mut token };
+        let operador = entrar(&banco, &mut dispositivo, "maria@loja.com", "certa").await.unwrap();
+
+        let mut configuracao = configuracao::ler(&banco).unwrap();
+        configuracao.nfce = PoliticaNfce::Perguntar;
+        banco.gravar(configuracao::CHAVE, &configuracao).unwrap();
+        let lista = produtos_incompletos(&banco, &mut dispositivo, &operador).await.unwrap();
+        assert_eq!((lista.len(), lista[0].id, lista[0].problemas.clone()), (1, 12, vec!["Sem código NCM.".to_string()]));
+
+        // O servidor falha: o aviso nunca atrapalha, vale a última lista.
+        servidor.lock().unwrap().incompletos = Value::Null;
+        assert_eq!(produtos_incompletos(&banco, &mut dispositivo, &operador).await.unwrap(), lista);
+
+        // Política "sem NFC-e": não há o que avisar.
+        configuracao.nfce = PoliticaNfce::Nao;
+        banco.gravar(configuracao::CHAVE, &configuracao).unwrap();
+        assert!(produtos_incompletos(&banco, &mut dispositivo, &operador).await.unwrap().is_empty());
     });
 }
 
@@ -2088,6 +2132,7 @@ fn servidor_real_emite_a_nfce_da_venda() {
             }
         }
 
+        println!("produtos incompletos: {:?}", nfce::produtos_incompletos(&banco, &mut dispositivo, &sessao).await.map(|l| l.len()));
         println!("pendências: {:?}", nfce::pendencias(&banco).map(|l| l.into_iter().map(|p| (p.motivo, p.mensagem)).collect::<Vec<_>>()));
         println!("contingência da empresa: {:?}", nfce::situacao_da_contingencia(&banco, &mut dispositivo, &sessao).await);
         if std::env::var("PDV_NFCE_TRANSMITIR").is_ok() {

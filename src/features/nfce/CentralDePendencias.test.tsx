@@ -16,7 +16,7 @@ vi.mock("@/lib/comandos", async (original) => ({
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 
-import { FaixaDePendencias, ehUrgente, textoDaIdade, textoDasPendencias } from "./CentralDePendencias";
+import { FaixaDePendencias, ehUrgente, orientacaoDaPendencia, textoDaIdade, textoDasPendencias } from "./CentralDePendencias";
 
 afterEach(() => {
   cleanup();
@@ -29,6 +29,7 @@ const pendencia = (extra: Partial<PendenciaFiscal>): PendenciaFiscal => ({
   ocorrido_em: "2026-12-22T10:00:00-03:00",
   total: "10.00",
   motivo: "nao_saiu",
+  codigo: null,
   mensagem: null,
   erros: [],
   tentativas: 1,
@@ -115,5 +116,11 @@ describe("central de pendências fiscais", () => {
     expect(screen.getByText(/há 1 dia|há 26 horas/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Tentar todas que não saíram" }));
     await waitFor(() => expect(comandos.reenviar).toHaveBeenCalledTimes(1));
+  });
+
+  it("certificado vencido e token inválido orientam sobre o sistema, não sobre o cadastro", () => {
+    expect(orientacaoDaPendencia(pendencia({ motivo: "rejeitada", codigo: "nfce_certificado" }))).toContain("certificado digital");
+    expect(orientacaoDaPendencia(pendencia({ motivo: "rejeitada", codigo: "nfce_token_invalido" }))).toContain("suporte");
+    expect(orientacaoDaPendencia(pendencia({ motivo: "rejeitada", codigo: "nfce_dados_invalidos" }))).toContain("A SEFAZ recusou");
   });
 });

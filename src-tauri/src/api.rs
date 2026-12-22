@@ -482,6 +482,15 @@ impl Api {
         self.enviar(pedido).await.map_err(|(erro, _)| erro)
     }
 
+    pub async fn nfce_produtos_incompletos(&self, token: &str, token_do_operador: &str) -> Resultado<ProdutosIncompletos> {
+        let pedido = self
+            .cliente
+            .get(format!("{}/nfce/produtos-incompletos", self.base))
+            .bearer_auth(token)
+            .header("X-PDV-Operador", token_do_operador);
+        self.enviar(pedido).await.map_err(|(erro, _)| erro)
+    }
+
     pub async fn salvar_nfce_configuracao(
         &self,
         token: &str,
@@ -675,4 +684,18 @@ impl Api {
 
         Err((Erro::novo(codigo, mensagem), corpo))
     }
+}
+
+/// Produto cujo cadastro fiscal levaria a NFC-e à rejeição.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProdutoIncompleto {
+    pub id: i64,
+    pub nome: String,
+    pub problemas: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProdutosIncompletos {
+    pub verificados: i64,
+    pub produtos: Vec<ProdutoIncompleto>,
 }

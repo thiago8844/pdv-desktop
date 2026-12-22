@@ -46,6 +46,16 @@ const ORIENTACAO: Record<MotivoDaPendencia, string> = {
     "Não dá para saber se a nota saiu. NÃO emita de novo: peça ao gerente para conferir no emissor e liberar em Configurações > PDV.",
 };
 
+// Problemas do sistema, não da venda: não adianta corrigir o cadastro nem tentar de novo antes de resolvidos.
+const ORIENTACAO_POR_CODIGO: Record<string, string> = {
+  nfce_certificado: "O problema é o certificado digital da empresa, não esta venda. Chame o gerente: nenhuma nota sai até renovar. Depois, tente de novo.",
+  nfce_token_invalido: "O problema é a ligação do sistema com o emissor, não esta venda. Chame o suporte. Depois, tente de novo.",
+  nfce_configuracao_incompleta: "Falta configurar a NFC-e da empresa (série, número, CSC). Chame o gerente: Configurações > NFC-e da empresa. Depois, tente de novo.",
+};
+
+export const orientacaoDaPendencia = (pendencia: PendenciaFiscal) =>
+  (pendencia.codigo && ORIENTACAO_POR_CODIGO[pendencia.codigo]) || ORIENTACAO[pendencia.motivo];
+
 /** Faixa no topo quando alguma NFC-e deste computador não chegou a bom termo. Só lê o banco local. */
 export function FaixaDePendencias() {
   const { data } = useQuery(consultaDasPendenciasFiscais);
@@ -102,7 +112,7 @@ function Linha({ pendencia, ocupado, aoTentar }: { pendencia: PendenciaFiscal; o
           </div>
         )}
       </div>
-      <p className={pendencia.motivo === "incerta" ? "font-medium text-destructive" : "text-muted-foreground"}>{ORIENTACAO[pendencia.motivo]}</p>
+      <p className={pendencia.motivo === "incerta" ? "font-medium text-destructive" : "text-muted-foreground"}>{orientacaoDaPendencia(pendencia)}</p>
       {pendencia.mensagem && pendencia.motivo !== "incerta" && <p>{pendencia.mensagem}</p>}
       {pendencia.erros.length > 0 && (
         <ul className="list-disc pl-5 text-xs text-muted-foreground">
