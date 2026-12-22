@@ -16,7 +16,7 @@ vi.mock("@/lib/comandos", async (original) => ({
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 
-import { FaixaDePendencias, textoDasPendencias } from "./CentralDePendencias";
+import { FaixaDePendencias, ehUrgente, textoDaIdade, textoDasPendencias } from "./CentralDePendencias";
 
 afterEach(() => {
   cleanup();
@@ -35,6 +35,7 @@ const pendencia = (extra: Partial<PendenciaFiscal>): PendenciaFiscal => ({
   cpf: null,
   email: null,
   atualizado_em: "2026-12-22T10:01:00-03:00",
+  horas: 1,
   pode_tentar_de_novo: true,
   ...extra,
 });
@@ -95,5 +96,24 @@ describe("central de pendências fiscais", () => {
     fireEvent.click(await screen.findByRole("button", { name: /1 NFC-e precisa de atenção/ }));
     const botao = (await screen.findByRole("button", { name: "Tentar todas que não saíram" })) as HTMLButtonElement;
     expect(botao.disabled).toBe(true);
+  });
+
+  it("venda sem NFC-e: mostra a idade, vira urgente depois de 20 horas e entra no reenvio em massa", async () => {
+    expect(textoDaIdade(0)).toBe("agora há pouco");
+    expect(textoDaIdade(5)).toBe("há 5 horas");
+    expect(textoDaIdade(72)).toBe("há 3 dias");
+    expect(ehUrgente(pendencia({ motivo: "sem_nota", horas: 19 }))).toBe(false);
+    expect(ehUrgente(pendencia({ motivo: "sem_nota", horas: 21 }))).toBe(true);
+    expect(ehUrgente(pendencia({ motivo: "incerta", horas: 99 }))).toBe(false);
+
+    comandos.lista.mockResolvedValue([pendencia({ motivo: "sem_nota", horas: 26, total: "10.00" })]);
+    comandos.reenviar.mockResolvedValue({ tentadas: 1, emitidas: 1, rejeitadas: 0, falharam: 0, interrompido: false, mensagem: "1 emitida(s)" });
+    montar();
+    fireEvent.click(await screen.findByRole("button", { name: /mais de 20 horas/ }));
+    expect(await screen.findByText("Venda sem NFC-e")).toBeTruthy();
+    expect(screen.getByText("Urgente")).toBeTruthy();
+    expect(screen.getByText(/há 1 dia|há 26 horas/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Tentar todas que não saíram" }));
+    await waitFor(() => expect(comandos.reenviar).toHaveBeenCalledTimes(1));
   });
 });

@@ -388,7 +388,7 @@ export const situacaoDaContingencia = () => invoke<SituacaoDaContingencia>("situ
 export const transmitirContingencia = () => invoke<ResultadoDaTransmissao>("transmitir_contingencia");
 export const consultarContingencia = (id: number) => invoke<ResultadoDaConsulta>("consultar_contingencia", { id });
 
-export type MotivoDaPendencia = "nao_saiu" | "interrompida" | "rejeitada" | "incerta";
+export type MotivoDaPendencia = "nao_saiu" | "interrompida" | "rejeitada" | "incerta" | "sem_nota";
 export type PendenciaFiscal = {
   venda: string;
   numero_local: number;
@@ -401,6 +401,8 @@ export type PendenciaFiscal = {
   cpf: string | null;
   email: string | null;
   atualizado_em: string;
+  /** Horas desde a venda. */
+  horas: number;
   pode_tentar_de_novo: boolean;
 };
 export type ResultadoDoReenvio = {

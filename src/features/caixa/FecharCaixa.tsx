@@ -18,8 +18,9 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useAtalho } from "@/features/atalhos/contexto";
 import { Tecla } from "@/features/atalhos/Tecla";
-import { consultaDaContingencia } from "@/features/nfce/consultas";
+import { consultaDaContingencia, consultaDasPendenciasFiscais } from "@/features/nfce/consultas";
 import { textoDoAviso } from "@/features/nfce/CentralDeContingencia";
+import { textoDasPendencias } from "@/features/nfce/CentralDePendencias";
 import { escalar } from "@/features/venda/calculos";
 import { fecharCaixa, mensagemDeErro, type Fechamento } from "@/lib/comandos";
 
@@ -40,6 +41,7 @@ export function FecharCaixa() {
 
   const { data: resumo } = useQuery(consultaDoResumo);
   const { data: contingencia } = useQuery(consultaDaContingencia);
+  const { data: pendencias } = useQuery(consultaDasPendenciasFiscais);
   const valores = resumo?.valores;
   const esperado = valores ? escalar(valores.saldo, 2) : null;
   const contadoEmCentavos = escalar(contado, 2);
@@ -114,6 +116,12 @@ export function FecharCaixa() {
               <p role="alert" className="rounded-md border border-amber-500 bg-amber-50 p-3 text-sm text-amber-900">
                 {textoDoAviso(contingencia.quantidade)} Antes de ir embora, transmita pela faixa no topo (Alt+K): elas precisam chegar à SEFAZ
                 até o fim do próximo dia útil.
+              </p>
+            )}
+            {pendencias && pendencias.length > 0 && (
+              <p role="alert" className="rounded-md border border-orange-500 bg-orange-50 p-3 text-sm text-orange-900">
+                {textoDasPendencias(pendencias.length)} Resolva pela lista de NFC-e com pendência (Alt+G) antes de ir embora: a nota não sai com o
+                aplicativo fechado.
               </p>
             )}
             {valores && (

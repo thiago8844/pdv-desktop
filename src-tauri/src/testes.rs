@@ -896,6 +896,54 @@ fn venda_com_nfce_autorizada_so_cancela_depois_da_nota_e_sem_deixar_a_nota_cance
 }
 
 #[test]
+fn com_nota_automatica_a_venda_sem_tentativa_vira_pendencia_e_sai_no_reenvio() {
+    use crate::configuracao::{self, PoliticaNfce};
+    use crate::nfce::{Motivo, Situacao, da_venda, pendencias, reenviar_pendentes};
+    use crate::sessao::entrar;
+
+    let servidor = Arc::new(Mutex::new(Servidor { situacao_da_nota: situacao_da_nota("AUTORIZADO", false), ..Servidor::default() }));
+    let url = subir(servidor.clone());
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true).await.unwrap();
+        let mut dispositivo = Dispositivo { cofre: &cofre, token: &mut token };
+        let operador = entrar(&banco, &mut dispositivo, "maria@loja.com", "certa").await.unwrap();
+        let nova_venda = |valor: &str, quando: &str| {
+            let id = crate::fila::enfileirar(&banco, "venda.registrar", 7, json!({"valor": valor})).unwrap();
+            banco.com(|c| c.execute("UPDATE fila SET operacao = json_set(operacao, '$.ocorrido_em', ?2) WHERE id = ?1", rusqlite::params![id, quando])).unwrap();
+            id
+        };
+        let antiga = nova_venda("10.00", "2020-01-01T10:00:00-03:00");
+        let cancelada = nova_venda("20.00", "2020-01-01T11:00:00-03:00");
+        let recente = nova_venda("30.00", "2999-01-01T10:00:00-03:00");
+        crate::fila::enfileirar(&banco, "venda.cancelar", 7, json!({"venda": cancelada, "motivo": "troca"})).unwrap();
+
+        // Política "perguntar": quem não pediu nota não deve nota; nada a listar.
+        let mut configuracao = configuracao::ler(&banco).unwrap();
+        configuracao.nfce = PoliticaNfce::Perguntar;
+        banco.gravar(configuracao::CHAVE, &configuracao).unwrap();
+        assert!(pendencias(&banco).unwrap().is_empty());
+
+        // Política "automática": toda venda sem tentativa, com mais de 2 minutos e não cancelada, está devendo a nota.
+        configuracao.nfce = PoliticaNfce::Automatica;
+        banco.gravar(configuracao::CHAVE, &configuracao).unwrap();
+        let lista = pendencias(&banco).unwrap();
+        assert_eq!(lista.iter().map(|p| (p.venda.clone(), p.motivo, p.total.clone())).collect::<Vec<_>>(), [(antiga.clone(), Motivo::SemNota, "10.00".to_string())]);
+        assert!(lista[0].horas > 24 * 365 && lista[0].pode_tentar_de_novo && lista[0].tentativas == 0);
+        assert!(!lista.iter().any(|p| p.venda == recente));
+
+        // O reenvio emite a nota e a pendência some; a venda recente segue fora.
+        let (resultado, emitidas) = reenviar_pendentes(&banco, &mut dispositivo, &operador).await.unwrap();
+        assert_eq!((resultado.tentadas, resultado.emitidas), (1, 1));
+        assert_eq!(emitidas, vec![antiga.clone()]);
+        assert_eq!(da_venda(&banco, &antiga).unwrap().unwrap().situacao, Situacao::Autorizada);
+        assert!(pendencias(&banco).unwrap().is_empty());
+    });
+}
+
+#[test]
 fn guarda_o_danfe_e_o_xml_no_computador_e_reabre_sem_baixar_de_novo() {
     use crate::nfce::{danfe_em_disco, emitir, guardar_arquivos};
     use crate::sessao::entrar;

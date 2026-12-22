@@ -12,7 +12,9 @@ use crate::{
     api::{Api, ConfiguracaoNfce, NotaEmitida, RecusaDaNfce, ResultadoDaConsulta, ResultadoDaTransmissao, SituacaoDaContingencia, SituacaoDaNota},
     ativacao::{self, Dispositivo},
     banco::Banco,
-    cliente, fila,
+    cliente,
+    configuracao::{self, PoliticaNfce},
+    fila,
     erro::{Erro, Resultado},
     sessao::SessaoAberta,
 };
@@ -168,7 +170,7 @@ fn gravar(banco: &Banco, nota: &mut NotaLocal) -> Resultado<()> {
 fn mensagem_de_balcao(erro: &Erro) -> String {
     match erro.codigo.as_str() {
         "sem_resposta" => "O emissor não respondeu a tempo. A venda está salva e a nota não será duplicada: tente de novo ou, se a SEFAZ estiver fora, emita em contingência.".into(),
-        "sem_conexao" => "Sem resposta do servidor. A venda está salva e a nota não será duplicada: tente emitir de novo.".into(),
+        "sem_conexao" => "Sem conexão com o servidor. A venda está salva e a nota fica pendente: quando a internet voltar, emita pela lista de NFC-e com pendência (Alt+G). Não será duplicada.".into(),
         "caixa_nao_sincronizado" => "O caixa ainda não foi enviado ao servidor. Aguarde a sincronização e emita de novo.".into(),
         "nfce_resultado_incerto" => "Não dá para saber se a NFC-e foi emitida. Chame o gerente: ele confere no emissor e libera em Configurações > PDV.".into(),
         _ => erro.mensagem.clone(),
@@ -691,6 +693,9 @@ pub enum Motivo {
     Rejeitada,
     /// Ninguém sabe se saiu: só o gerente resolve, no painel web.
     Incerta,
+    /// Política "automática" e a venda ficou sem nenhuma tentativa (sem conexão na hora, aplicativo fechado):
+    /// a nota ainda não foi pedida. Pode emitir agora.
+    SemNota,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -706,18 +711,21 @@ pub struct Pendencia {
     pub cpf: Option<String>,
     pub email: Option<String>,
     pub atualizado_em: String,
+    /// Horas desde a venda: a nota emitida muito depois da venda é problema fiscal e o operador precisa ver isso.
+    pub horas: i64,
     /// Dá para tentar de novo sozinho (`incerta` não: precisa do gerente).
     pub pode_tentar_de_novo: bool,
 }
 
 /// Notas deste computador que não chegaram a bom termo, da mais antiga para a mais nova. Só lê o banco local.
 pub fn pendencias(banco: &Banco) -> Resultado<Vec<Pendencia>> {
-    banco.com(|conexao| {
+    let mut pendencias = banco.com(|conexao| {
         let mut consulta = conexao.prepare(
             "SELECT n.venda, n.situacao, n.mensagem, n.erros, n.tentativas, n.cpf, n.email, n.atualizado_em,
                     f.sequencia, COALESCE(json_extract(f.operacao, '$.ocorrido_em'), ''),
                     COALESCE(json_extract(f.operacao, '$.dados.valor'), '0.00'),
-                    (julianday('now') - julianday(n.atualizado_em)) * 1440.0
+                    (julianday('now') - julianday(n.atualizado_em)) * 1440.0,
+                    (julianday('now') - julianday(json_extract(f.operacao, '$.ocorrido_em'))) * 24.0
              FROM nfce n LEFT JOIN fila f ON f.id = n.venda
              WHERE n.situacao IN ('pendente', 'emitindo', 'rejeitada', 'incerta')
              ORDER BY n.atualizado_em",
@@ -738,6 +746,7 @@ pub fn pendencias(banco: &Banco) -> Resultado<Vec<Pendencia>> {
                 cpf: linha.get(5)?,
                 email: linha.get(6)?,
                 atualizado_em: linha.get(7)?,
+                horas: linha.get::<_, Option<f64>>(12)?.unwrap_or(0.0).max(0.0) as i64,
                 pode_tentar_de_novo: true,
             }))
         })?;
@@ -756,6 +765,49 @@ pub fn pendencias(banco: &Banco) -> Resultado<Vec<Pendencia>> {
             pendencias.push(pendencia);
         }
         Ok(pendencias)
+    })?;
+    if configuracao::ler(banco)?.nfce == PoliticaNfce::Automatica {
+        pendencias.extend(vendas_sem_nota(banco)?);
+        pendencias.sort_by(|a, b| a.atualizado_em.cmp(&b.atualizado_em));
+    }
+    Ok(pendencias)
+}
+
+/// Vendas deste computador que a política automática manda emitir e que nunca chegaram a tentar (a emissão do diálogo
+/// cria a linha em `nfce` no primeiro instante, por isso só entram vendas com mais de 2 minutos). Cancelada não conta.
+fn vendas_sem_nota(banco: &Banco) -> Resultado<Vec<Pendencia>> {
+    banco.com(|conexao| {
+        let mut consulta = conexao.prepare(
+            "SELECT f.id, f.sequencia, COALESCE(json_extract(f.operacao, '$.ocorrido_em'), ''),
+                    COALESCE(json_extract(f.operacao, '$.dados.valor'), '0.00'),
+                    (julianday('now') - julianday(json_extract(f.operacao, '$.ocorrido_em'))) * 24.0
+             FROM fila f
+             WHERE json_extract(f.operacao, '$.tipo') = 'venda.registrar' AND f.situacao <> 'recusada'
+               AND (julianday('now') - julianday(json_extract(f.operacao, '$.ocorrido_em'))) * 1440.0 >= ?1
+               AND NOT EXISTS (SELECT 1 FROM nfce n WHERE n.venda = f.id)
+               AND NOT EXISTS (SELECT 1 FROM fila c WHERE c.situacao <> 'recusada'
+                               AND json_extract(c.operacao, '$.tipo') = 'venda.cancelar' AND json_extract(c.operacao, '$.dados.venda') = f.id)
+             ORDER BY f.sequencia",
+        )?;
+        let linhas = consulta.query_map([MINUTOS_PARA_INTERROMPIDA], |linha| {
+            let ocorrido_em: String = linha.get(2)?;
+            Ok(Pendencia {
+                venda: linha.get(0)?,
+                numero_local: linha.get(1)?,
+                total: linha.get(3)?,
+                motivo: Motivo::SemNota,
+                mensagem: None,
+                erros: Vec::new(),
+                tentativas: 0,
+                cpf: None,
+                email: None,
+                atualizado_em: ocorrido_em.clone(),
+                horas: linha.get::<_, Option<f64>>(4)?.unwrap_or(0.0).max(0.0) as i64,
+                ocorrido_em,
+                pode_tentar_de_novo: true,
+            })
+        })?;
+        linhas.collect()
     })
 }
 
@@ -780,7 +832,7 @@ pub async fn reenviar_pendentes(
 ) -> Resultado<(ResultadoDoReenvio, Vec<String>)> {
     let alvo: Vec<Pendencia> = pendencias(banco)?
         .into_iter()
-        .filter(|pendencia| matches!(pendencia.motivo, Motivo::NaoSaiu | Motivo::Interrompida))
+        .filter(|pendencia| matches!(pendencia.motivo, Motivo::NaoSaiu | Motivo::Interrompida | Motivo::SemNota))
         .collect();
     let mut resultado = ResultadoDoReenvio::default();
     let mut emitidas = Vec::new();

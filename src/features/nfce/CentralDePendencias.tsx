@@ -26,12 +26,22 @@ const ROTULO: Record<MotivoDaPendencia, string> = {
   interrompida: "Interrompida",
   rejeitada: "Rejeitada",
   incerta: "Resultado incerto",
+  sem_nota: "Venda sem NFC-e",
 };
+
+/** A partir daqui a nota sai tarde demais para o prazo habitual da SEFAZ: o operador precisa ver. */
+export const HORAS_URGENTES = 20;
+
+export const ehUrgente = (pendencia: PendenciaFiscal) => pendencia.motivo !== "incerta" && pendencia.horas >= HORAS_URGENTES;
+
+export const textoDaIdade = (horas: number) => (horas < 1 ? "agora há pouco" : horas === 1 ? "há 1 hora" : horas < 48 ? `há ${horas} horas` : `há ${Math.floor(horas / 24)} dias`);
 
 const ORIENTACAO: Record<MotivoDaPendencia, string> = {
   nao_saiu: "A venda está salva. Tente emitir de novo: a nota não será duplicada.",
   interrompida: "A emissão ficou pela metade (rede ou aplicativo fechado). Tente de novo: a nota não será duplicada.",
   rejeitada: "A SEFAZ recusou a nota. Corrija o que está listado (cadastro do produto, CPF) e tente de novo.",
+  sem_nota:
+    "A nota desta venda ainda não foi pedida (sem conexão na hora, ou o aplicativo foi fechado). Emita agora, sem CPF: a data da nota será a de hoje.",
   incerta:
     "Não dá para saber se a nota saiu. NÃO emita de novo: peça ao gerente para conferir no emissor e liberar em Configurações > PDV.",
 };
@@ -42,6 +52,7 @@ export function FaixaDePendencias() {
   const [aberta, setAberta] = useState(false);
   useAtalho("pendenciasFiscais", () => setAberta(true));
   const quantidade = data?.length ?? 0;
+  const urgente = data?.some(ehUrgente) ?? false;
 
   return (
     <>
@@ -49,10 +60,11 @@ export function FaixaDePendencias() {
         <button
           type="button"
           onClick={() => setAberta(true)}
-          className="flex w-full items-center justify-center gap-2 bg-orange-500 px-4 py-2 text-sm font-medium text-white"
+          className={`flex w-full items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-white ${urgente ? "animate-pulse bg-destructive" : "bg-orange-500"}`}
         >
           <FileWarning className="size-4" aria-hidden />
-          {textoDasPendencias(quantidade)} Clique aqui para resolver.
+          {textoDasPendencias(quantidade)}
+          {urgente ? " Há venda esperando nota há mais de 20 horas." : ""} Clique aqui para resolver.
         </button>
       )}
       <CentralDePendencias aberta={aberta} aoMudar={setAberta} />
@@ -69,9 +81,10 @@ function Linha({ pendencia, ocupado, aoTentar }: { pendencia: PendenciaFiscal; o
             Venda {pendencia.numero_local > 0 ? `nº ${pendencia.numero_local} · ` : ""}
             {reais(pendencia.total)}
             <span className="ml-2 rounded bg-muted px-2 py-0.5 text-xs font-normal">{ROTULO[pendencia.motivo]}</span>
+            {ehUrgente(pendencia) && <span className="ml-2 rounded bg-destructive px-2 py-0.5 text-xs font-normal text-destructive-foreground">Urgente</span>}
           </p>
           <p className="text-xs text-muted-foreground">
-            {quando(pendencia.ocorrido_em)}
+            {quando(pendencia.ocorrido_em)} ({textoDaIdade(pendencia.horas)})
             {pendencia.tentativas > 0 && ` · ${pendencia.tentativas} tentativa(s)`}
             {pendencia.cpf && ` · CPF ${pendencia.cpf}`}
           </p>
@@ -130,7 +143,7 @@ export function CentralDePendencias({ aberta, aoMudar }: { aberta: boolean; aoMu
   });
 
   const ocupado = tentar.isPending || todas.isPending;
-  const reenviaveis = data.filter((p) => p.motivo === "nao_saiu" || p.motivo === "interrompida").length;
+  const reenviaveis = data.filter((p) => p.motivo === "nao_saiu" || p.motivo === "interrompida" || p.motivo === "sem_nota").length;
 
   return (
     <Dialog open={aberta} onOpenChange={(abrir) => !ocupado && aoMudar(abrir)}>
