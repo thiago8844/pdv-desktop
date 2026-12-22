@@ -2,7 +2,17 @@ import { describe, expect, it } from "vitest";
 
 import type { ProdutoDoCatalogo } from "@/lib/comandos";
 
-import { escalar, maisUm, subtotalDaLinha, totalDaVenda, type Linha } from "./calculos";
+import {
+  centavosDe,
+  escalar,
+  maisUm,
+  pagamentosDaVenda,
+  subtotalDaLinha,
+  totalDaVenda,
+  valoresDasFormas,
+  type Linha,
+  type LinhaDePagamento,
+} from "./calculos";
 
 const produto = (extra: Partial<ProdutoDoCatalogo> = {}): ProdutoDoCatalogo => ({
   id: 12,
@@ -60,5 +70,36 @@ describe("venda", () => {
     expect(maisUm("1")).toBe("2");
     expect(maisUm("1,5")).toBe("2,5");
     expect(maisUm("")).toBe("1");
+  });
+});
+
+describe("formas de pagamento", () => {
+  const forma = (chave: number, valor: string): LinhaDePagamento => ({ chave, forma_id: 3, condicao_id: 8, valor });
+
+  it("a forma sem valor recebe o que falta dos itens", () => {
+    expect(valoresDasFormas([forma(1, "")], 9180n)).toEqual([9180n]);
+    expect(valoresDasFormas([forma(1, "31,80"), forma(2, "")], 9180n)).toEqual([3180n, 6000n]);
+    expect(valoresDasFormas([forma(1, ""), forma(2, "20")], 9180n)).toEqual([7180n, 2000n]);
+  });
+
+  it("só a primeira forma vazia recebe o que falta, e valor zero ou inválido fica nulo", () => {
+    expect(valoresDasFormas([forma(1, ""), forma(2, "")], 9180n)).toEqual([9180n, null]);
+    expect(valoresDasFormas([forma(1, "0"), forma(2, "x")], 9180n)).toEqual([null, null]);
+    expect(valoresDasFormas([forma(1, "100"), forma(2, "")], 9180n)).toEqual([10_000n, null]);
+    expect(valoresDasFormas([forma(1, "")], null)).toEqual([null]);
+  });
+
+  it("monta o que vai ao núcleo só quando todas têm valor", () => {
+    expect(pagamentosDaVenda([forma(1, "31,80"), forma(2, "")], [3180n, 6000n])).toEqual([
+      { forma_id: 3, condicao_id: 8, valor: "31,80" },
+      { forma_id: 3, condicao_id: 8, valor: "60,00" },
+    ]);
+    expect(pagamentosDaVenda([forma(1, "x")], [null])).toBeNull();
+    expect(pagamentosDaVenda([], [])).toBeNull();
+  });
+
+  it("lê os valores do núcleo, inclusive negativos", () => {
+    expect(centavosDe("12.30")).toBe(1230n);
+    expect(centavosDe("-0.05")).toBe(-5n);
   });
 });

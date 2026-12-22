@@ -1,0 +1,120 @@
+import { Plus, Trash2 } from "lucide-react";
+import { useId } from "react";
+
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import type { Condicao, FormaDePagamento } from "@/lib/comandos";
+
+import { emTexto, type LinhaDePagamento } from "./calculos";
+
+const nomeDaCondicao = ({ parcelas, acrescimo }: Condicao) => {
+  const rotulo = parcelas === 1 ? "À vista" : `${parcelas}x`;
+  const juros = Number(acrescimo);
+  return juros > 0 ? `${rotulo} · +${juros.toLocaleString("pt-BR")}%` : rotulo;
+};
+
+type Props = {
+  formas: FormaDePagamento[];
+  linhas: LinhaDePagamento[];
+  /** O que cada forma cobre dos itens, em centavos (a forma sem valor digitado mostra o que falta). */
+  valores: (bigint | null)[];
+  desabilitado: boolean;
+  onChange: (linhas: LinhaDePagamento[]) => void;
+};
+
+// Uma ou mais formas de pagamento da venda: forma, condição (à vista ou parcelas) e quanto dos itens cada uma cobre.
+export function PagamentoDaVenda({ formas, linhas, valores, desabilitado, onChange }: Props) {
+  const id = useId();
+
+  const alterar = (chave: number, mudanca: Partial<LinhaDePagamento>) =>
+    onChange(linhas.map((linha) => (linha.chave === chave ? { ...linha, ...mudanca } : linha)));
+
+  const adicionar = () => {
+    const forma = formas.find((atual) => atual.tipo !== "DINHEIRO") ?? formas[0];
+    if (!forma) return;
+    // As formas que estavam sem valor passam a ter o valor que mostravam, e a nova fica com o que sobrar.
+    const fixas = linhas.map((linha, indice) =>
+      linha.valor.trim() === "" && valores[indice] !== null ? { ...linha, valor: emTexto(valores[indice]) } : linha,
+    );
+    onChange([
+      ...fixas,
+      { chave: Math.max(0, ...linhas.map((linha) => linha.chave)) + 1, forma_id: forma.id, condicao_id: forma.condicoes[0].id, valor: "" },
+    ]);
+  };
+
+  return (
+    <fieldset className="flex flex-col gap-3" disabled={desabilitado}>
+      <legend className="mb-1 text-sm font-medium">Pagamento</legend>
+      {linhas.map((linha, indice) => {
+        const forma = formas.find((atual) => atual.id === linha.forma_id);
+        const valor = valores[indice];
+        return (
+          <div key={linha.chave} className="flex flex-col gap-2 rounded-md border p-2">
+            <div className="flex gap-2">
+              <Select
+                value={String(linha.forma_id)}
+                onValueChange={(escolhida) => {
+                  const nova = formas.find((atual) => String(atual.id) === escolhida);
+                  if (nova) alterar(linha.chave, { forma_id: nova.id, condicao_id: nova.condicoes[0].id });
+                }}
+              >
+                <SelectTrigger aria-label={`Forma de pagamento ${indice + 1}`} className="h-10 flex-1">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {formas.map((opcao) => (
+                    <SelectItem key={opcao.id} value={String(opcao.id)}>
+                      {opcao.nome}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {linhas.length > 1 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Remover ${forma?.nome ?? "forma de pagamento"}`}
+                  onClick={() => onChange(linhas.filter((atual) => atual.chave !== linha.chave))}
+                >
+                  <Trash2 aria-hidden />
+                </Button>
+              )}
+            </div>
+            {forma && forma.condicoes.length > 1 && (
+              <Select
+                value={String(linha.condicao_id)}
+                onValueChange={(escolhida) => alterar(linha.chave, { condicao_id: Number(escolhida) })}
+              >
+                <SelectTrigger aria-label={`Condição de ${forma.nome}`} className="h-10">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {forma.condicoes.map((condicao) => (
+                    <SelectItem key={condicao.id} value={String(condicao.id)}>
+                      {nomeDaCondicao(condicao)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+            <Input
+              id={`${id}-${linha.chave}`}
+              inputMode="decimal"
+              aria-label={`Valor em ${forma?.nome ?? "forma de pagamento"}`}
+              aria-invalid={valor === null}
+              placeholder={valor !== null ? emTexto(valor) : "0,00"}
+              className="h-10 text-right"
+              value={linha.valor}
+              onChange={(evento) => alterar(linha.chave, { valor: evento.target.value })}
+            />
+          </div>
+        );
+      })}
+      <Button type="button" variant="outline" size="sm" onClick={adicionar} disabled={formas.length === 0}>
+        <Plus aria-hidden /> Combinar com outra forma
+      </Button>
+    </fieldset>
+  );
+}

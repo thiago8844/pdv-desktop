@@ -59,6 +59,8 @@ pub fn run() {
             comandos::sincronizar_catalogo,
             comandos::estado_do_catalogo,
             comandos::buscar_produtos,
+            comandos::formas_de_pagamento,
+            comandos::previa_da_venda,
             comandos::registrar_venda,
             comandos::resumo_do_caixa,
             comandos::movimentar_caixa,

@@ -26,6 +26,9 @@ pub fn dividir(numerador: i128, denominador: i128) -> i64 {
     ((numerador * 2 + denominador) / (2 * denominador)) as i64
 }
 
+/// Centavos como texto decimal com ponto ("12.30"), com sinal quando negativo.
 pub fn reais(centavos: i64) -> String {
-    format!("{}.{:02}", centavos / 100, centavos % 100)
+    let sinal = if centavos < 0 { "-" } else { "" };
+    let centavos = centavos.unsigned_abs();
+    format!("{sinal}{}.{:02}", centavos / 100, centavos % 100)
 }

@@ -1,15 +1,16 @@
-//! Venda em dinheiro no balcão. Busca no catálogo local, refaz todas as contas aqui (a tela só mostra) e grava a
-//! venda na fila, no formato que o servidor confere ao centavo (`docs/api-pdv/README.md`, `venda.registrar`).
+//! Venda no balcão. Busca no catálogo local, refaz todas as contas aqui (a tela só mostra) e grava a venda na fila,
+//! no formato que o servidor confere ao centavo (`docs/api-pdv/README.md`, `venda.registrar`).
 //! Dinheiro e quantidade são inteiros: preço em 1/100.000 de real, quantidade em milésimos, total em centavos.
 
-use chrono::{Datelike, Local};
+use chrono::{Datelike, Local, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
     api::Pessoa,
     banco::Banco,
-    caixa, configuracao,
+    caixa,
+    configuracao::{self, Operacao},
     dinheiro::{dividir, escalado, reais},
     erro::{Erro, Resultado},
     fila,
@@ -38,11 +39,32 @@ pub struct ItemDeEntrada {
     pub valor_unitario: Option<String>,
 }
 
+/// Uma forma de pagamento da venda. A venda pode combinar várias.
+#[derive(Debug, Deserialize)]
+pub struct PagamentoDeEntrada {
+    pub forma_id: i64,
+    pub condicao_id: i64,
+    /// Quanto dos itens esta forma cobre, sem o acréscimo da condição.
+    pub valor: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct EntradaDeVenda {
     pub itens: Vec<ItemDeEntrada>,
-    /// Dinheiro que o cliente entregou.
-    pub valor_entregue: String,
+    pub pagamentos: Vec<PagamentoDeEntrada>,
+    /// Dinheiro que o cliente entregou. Vazio quando recebe o valor exato, e sem uso se nada é pago em dinheiro.
+    #[serde(default)]
+    pub valor_entregue: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PagamentoRegistrado {
+    pub forma: String,
+    /// Com o acréscimo da condição.
+    pub valor: String,
+    pub parcelas: i64,
+    /// `true` quando as parcelas ficam em aberto para receber depois.
+    pub a_prazo: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -51,8 +73,46 @@ pub struct VendaRegistrada {
     /// Número que o operador vê e o suporte usa para achar a venda antes de ela chegar ao servidor.
     pub numero_local: i64,
     pub total: String,
-    pub entregue: String,
-    pub troco: String,
+    pub pagamentos: Vec<PagamentoRegistrado>,
+    /// Só quando parte da venda é paga em dinheiro.
+    pub entregue: Option<String>,
+    pub troco: Option<String>,
+}
+
+/// Contas dos pagamentos para a tela mostrar enquanto o operador escolhe. Quem decide é `registrar`.
+#[derive(Debug, Clone, Serialize)]
+pub struct Previa {
+    pub total_itens: String,
+    pub acrescimos: String,
+    /// O que o cliente paga: itens mais acréscimos.
+    pub total: String,
+    /// O que falta cobrir dos itens (negativo se passou).
+    pub restante: String,
+    /// Quanto da venda é pago em dinheiro, com acréscimo: a base do troco.
+    pub dinheiro: String,
+    pub a_prazo: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Condicao {
+    pub id: i64,
+    pub grupo: String,
+    pub parcelas: i64,
+    /// Percentuais em texto, como no catálogo.
+    pub taxa: String,
+    pub acrescimo: String,
+    #[serde(skip)]
+    taxa_centesimos: i64,
+    #[serde(skip)]
+    acrescimo_centesimos: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Forma {
+    pub id: i64,
+    pub nome: String,
+    pub tipo: String,
+    pub condicoes: Vec<Condicao>,
 }
 
 fn produto_de(id: i64, dados: &Value) -> Produto {
@@ -123,16 +183,14 @@ pub fn buscar(banco: &Banco, termo: &str) -> Resultado<Vec<Produto>> {
         .collect()
 }
 
-/// Forma de pagamento "DINHEIRO" do catálogo e a condição à vista sem acréscimo.
-struct Dinheiro {
-    forma_id: i64,
-    condicao_id: i64,
-    /// Taxa da condição em centésimos de por cento (3,50% = 350).
-    taxa: i64,
-}
+/// Formas que o balcão sabe receber. Boleto e cheque dependem de emissão no servidor e ficam de fora.
+const TIPOS_ACEITOS: [&str; 4] = ["DINHEIRO", "CARTÃO", "CARTÃO DÉBITO", "PIX"];
 
-fn forma_dinheiro(banco: &Banco) -> Resultado<Dinheiro> {
-    let formas: Vec<(i64, String)> = banco.com(|conexao| {
+/// Formas de pagamento do catálogo local, só com as condições que este PDV pode usar: parcelar (deixar parcelas em
+/// aberto) exige a configuração de venda a prazo, e formas somente à vista só têm a condição de uma parcela.
+pub fn formas(banco: &Banco) -> Resultado<Vec<Forma>> {
+    let permitir_prazo = configuracao::ler(banco)?.operacao.permitir_venda_prazo;
+    let linhas: Vec<(i64, String)> = banco.com(|conexao| {
         let mut consulta =
             conexao.prepare("SELECT id, dados FROM catalogo WHERE tipo = 'forma_pagamento' ORDER BY id")?;
         consulta
@@ -140,64 +198,72 @@ fn forma_dinheiro(banco: &Banco) -> Resultado<Dinheiro> {
             .collect()
     })?;
 
-    let sem_forma = || {
-        Erro::novo(
-            "sem_forma_dinheiro",
-            "O catálogo não tem a forma de pagamento Dinheiro à vista. Baixe o catálogo de novo.",
-        )
-    };
-    let mut melhor: Option<Dinheiro> = None;
-    for (forma_id, dados) in formas {
+    let mut formas = Vec::new();
+    for (id, dados) in linhas {
         let dados: Value = serde_json::from_str(&dados)?;
-        if dados["tipo"].as_str() != Some("DINHEIRO") {
+        let tipo = dados["tipo"].as_str().unwrap_or_default();
+        if !TIPOS_ACEITOS.contains(&tipo) {
             continue;
         }
+        let somente_avista = dados["somente_avista"].as_bool().unwrap_or(false);
+        let mut condicoes = Vec::new();
         for condicao in dados["parcelamentos"].as_array().into_iter().flatten() {
-            let (Some(id), Some(parcelas)) = (condicao["id"].as_i64(), condicao["numero_parcelas"].as_i64())
+            let (Some(id), Some(parcelas)) = (condicao["id"].as_i64(), condicao["numero_parcelas"].as_i64()) else {
+                continue;
+            };
+            let taxa = condicao["taxa"].as_str().unwrap_or("0");
+            let acrescimo = condicao["acrescimo"].as_str().unwrap_or("0");
+            let (Some(taxa_centesimos), Some(acrescimo_centesimos)) = (escalado(taxa, 2), escalado(acrescimo, 2))
             else {
                 continue;
             };
-            let acrescimo = escalado(condicao["acrescimo"].as_str().unwrap_or("0"), 2);
-            let taxa = escalado(condicao["taxa"].as_str().unwrap_or("0"), 2);
-            let (Some(0), Some(taxa)) = (acrescimo, taxa) else { continue };
-            if parcelas != 1 {
+            if parcelas < 1 || (parcelas > 1 && (somente_avista || !permitir_prazo)) {
                 continue;
             }
-            if melhor.as_ref().is_none_or(|atual| taxa < atual.taxa) {
-                melhor = Some(Dinheiro { forma_id, condicao_id: id, taxa });
-            }
+            condicoes.push(Condicao {
+                id,
+                grupo: condicao["grupo"].as_str().unwrap_or_default().to_string(),
+                parcelas,
+                taxa: taxa.to_string(),
+                acrescimo: acrescimo.to_string(),
+                taxa_centesimos,
+                acrescimo_centesimos,
+            });
+        }
+        condicoes.sort_by_key(|condicao| (condicao.parcelas, condicao.id));
+        if !condicoes.is_empty() {
+            formas.push(Forma {
+                id,
+                nome: dados["nome"].as_str().unwrap_or_default().to_string(),
+                tipo: tipo.to_string(),
+                condicoes,
+            });
         }
     }
-    melhor.ok_or_else(sem_forma)
+    Ok(formas)
 }
 
-/// Registra a venda em dinheiro: confere tudo, grava na fila numa só operação e devolve o recibo.
-pub fn registrar(banco: &Banco, operador: &Pessoa, entrada: &EntradaDeVenda) -> Resultado<VendaRegistrada> {
-    let configuracao = configuracao::ler(banco)?.operacao;
+struct Itens {
+    json: Vec<Value>,
+    total: i64,
+    bruto: i64,
+}
 
-    if configuracao.exigir_cliente {
-        return Err(Erro::novo(
-            "cliente_obrigatorio",
-            "Este PDV exige o cliente em toda venda, e a escolha do cliente ainda não existe no desktop.",
-        ));
-    }
-    let caixa = caixa::atual(banco)?;
-    if configuracao.controlar_caixa && caixa.is_none() {
-        return Err(Erro::novo("caixa_fechado", "Abra o caixa antes de vender."));
-    }
-    if entrada.itens.is_empty() {
+/// Confere cada item contra o catálogo e as regras de preço, e refaz subtotal e total em centavos.
+fn conferir_itens(banco: &Banco, configuracao: &Operacao, entrada: &[ItemDeEntrada]) -> Resultado<Itens> {
+    if entrada.is_empty() {
         return Err(Erro::novo("carrinho_vazio", "Inclua ao menos um produto."));
     }
-    if entrada.itens.len() > MAXIMO_ITENS {
+    if entrada.len() > MAXIMO_ITENS {
         return Err(Erro::novo("itens_demais", format!("A venda aceita até {MAXIMO_ITENS} itens.")));
     }
 
-    let mut itens = Vec::new();
-    let mut total_centavos: i64 = 0;
+    let mut json = Vec::new();
+    let mut total: i64 = 0;
     let mut bruto_e8: i128 = 0;
     let mut vistos = Vec::new();
 
-    for item in &entrada.itens {
+    for item in entrada {
         if vistos.contains(&item.id) {
             return Err(Erro::novo("item_repetido", "Cada produto entra uma vez só: some as quantidades."));
         }
@@ -234,8 +300,8 @@ pub fn registrar(banco: &Banco, operador: &Pessoa, entrada: &EntradaDeVenda) -> 
         let produto_e8 = quantidade as i128 * preco as i128;
         let subtotal = dividir(produto_e8, 1_000_000);
         bruto_e8 += produto_e8;
-        total_centavos += subtotal;
-        itens.push(json!({
+        total += subtotal;
+        json.push(json!({
             "id": item.id,
             "quantidade": format!("{}.{:03}", quantidade / 1000, quantidade % 1000),
             "valor_unitario": preco_texto,
@@ -244,42 +310,211 @@ pub fn registrar(banco: &Banco, operador: &Pessoa, entrada: &EntradaDeVenda) -> 
             "subtotal": reais(subtotal),
         }));
     }
-    if total_centavos <= 0 {
+    if total <= 0 {
         return Err(Erro::novo("total_zerado", "O total da venda precisa ser maior que zero."));
     }
-    let bruto = dividir(bruto_e8, 1_000_000);
+    Ok(Itens { json, total, bruto: dividir(bruto_e8, 1_000_000) })
+}
 
-    let entregue = escalado(&entrada.valor_entregue, 2)
-        .ok_or_else(|| Erro::novo("valor_invalido", "Informe o dinheiro recebido em reais, por exemplo 50 ou 50,00."))?;
-    if entregue < total_centavos {
-        return Err(Erro::novo("valor_insuficiente", "O dinheiro recebido é menor que o total da venda."));
+struct Cobranca {
+    json: Value,
+    forma: String,
+    parcelas: i64,
+    base: i64,
+    /// Base mais o acréscimo da condição.
+    total: i64,
+    /// Parte já recebida: tudo nas formas à vista, nada nas parcelas em aberto.
+    recebido: i64,
+    dinheiro: bool,
+}
+
+impl Cobranca {
+    fn a_prazo(&self) -> bool {
+        self.recebido < self.total
     }
-    if !configuracao.permitir_troco && entregue != total_centavos {
-        return Err(Erro::novo("troco_proibido", "Este PDV não permite troco: receba o valor exato."));
+}
+
+/// Uma forma de pagamento no formato do servidor. Uma parcela é à vista e entra paga hoje; mais de uma é venda a
+/// prazo: as parcelas ficam em aberto, a primeira no mês seguinte e as outras de mês em mês (como no PDV web).
+/// O que sobra da divisão em centavos vai para a última parcela.
+fn cobrar(formas: &[Forma], pagamento: &PagamentoDeEntrada, hoje: NaiveDate) -> Resultado<Cobranca> {
+    let forma = formas
+        .iter()
+        .find(|forma| forma.id == pagamento.forma_id)
+        .ok_or_else(|| Erro::novo("forma_indisponivel", "Uma das formas de pagamento não está disponível."))?;
+    let condicao = forma
+        .condicoes
+        .iter()
+        .find(|condicao| condicao.id == pagamento.condicao_id)
+        .ok_or_else(|| Erro::novo("condicao_indisponivel", format!("A condição escolhida em {} não está disponível.", forma.nome)))?;
+
+    let base = escalado(&pagamento.valor, 2)
+        .filter(|&valor| valor > 0)
+        .ok_or_else(|| Erro::novo("valor_invalido", format!("Informe o valor de {} em reais, maior que zero.", forma.nome)))?;
+    let total = base + dividir(base as i128 * condicao.acrescimo_centesimos as i128, 10_000);
+
+    let quantidade = condicao.parcelas;
+    let a_vista = quantidade == 1;
+    let primeira = if a_vista { hoje } else { hoje.checked_add_months(Months::new(1)).unwrap_or(hoje) };
+    let mut parcelas = Vec::new();
+    for indice in 0..quantidade {
+        let mut valor = total / quantidade;
+        if indice == quantidade - 1 {
+            valor += total % quantidade;
+        }
+        let receber = valor - dividir(valor as i128 * condicao.taxa_centesimos as i128, 10_000);
+        let vencimento = primeira.checked_add_months(Months::new(indice as u32)).unwrap_or(primeira);
+        let mut parcela = json!({
+            "numero_parcela": format!("{}/{quantidade}", indice + 1),
+            "numero_documento": ulid::Ulid::new().to_string(),
+            "valor": reais(valor), "valor_receber": reais(receber),
+            "data_vencimento": vencimento.format("%Y-%m-%d").to_string(),
+        });
+        if a_vista {
+            parcela["status"] = json!("QUITADO");
+            parcela["valor_pago"] = json!(reais(valor));
+            parcela["data_pagamento"] = json!(hoje.format("%Y-%m-%d").to_string());
+        } else {
+            parcela["status"] = json!("ABERTO");
+            parcela["valor_pago"] = Value::Null;
+            parcela["data_pagamento"] = Value::Null;
+        }
+        parcelas.push(parcela);
     }
 
-    let dinheiro = forma_dinheiro(banco)?;
-    let receber = total_centavos - dividir(total_centavos as i128 * dinheiro.taxa as i128, 10_000);
-    let hoje = Local::now();
-    let data = hoje.format("%Y-%m-%d").to_string();
-    let total = reais(total_centavos);
+    Ok(Cobranca {
+        json: json!({
+            "codigo_identificacao": ulid::Ulid::new().to_string(),
+            "forma_pagamento_id": forma.id,
+            "parcelamento_id": condicao.id,
+            "valor_base": reais(base), "valor_total": reais(total),
+            "dia_vencimento": primeira.day().min(30), "periodicidade": "P1M",
+            "modalidade": if a_vista { "avista" } else { "parcelado" },
+            "parcelas": parcelas,
+        }),
+        forma: forma.nome.clone(),
+        parcelas: quantidade,
+        base,
+        total,
+        recebido: if a_vista { total } else { 0 },
+        dinheiro: forma.tipo == "DINHEIRO",
+    })
+}
+
+struct Cobrancas {
+    lista: Vec<Cobranca>,
+    base: i64,
+    total: i64,
+    dinheiro: i64,
+    a_prazo: i64,
+}
+
+fn cobrar_todas(banco: &Banco, pagamentos: &[PagamentoDeEntrada]) -> Resultado<Cobrancas> {
+    if pagamentos.is_empty() {
+        return Err(Erro::novo("sem_pagamento", "Escolha ao menos uma forma de pagamento."));
+    }
+    if pagamentos.len() > 20 {
+        return Err(Erro::novo("pagamentos_demais", "A venda aceita até 20 formas de pagamento."));
+    }
+    let formas = formas(banco)?;
+    let hoje = Local::now().date_naive();
+    let lista = pagamentos
+        .iter()
+        .map(|pagamento| cobrar(&formas, pagamento, hoje))
+        .collect::<Resultado<Vec<_>>>()?;
+    Ok(Cobrancas {
+        base: lista.iter().map(|c| c.base).sum(),
+        total: lista.iter().map(|c| c.total).sum(),
+        dinheiro: lista.iter().filter(|c| c.dinheiro).map(|c| c.recebido).sum(),
+        a_prazo: lista.iter().map(|c| c.total - c.recebido).sum(),
+        lista,
+    })
+}
+
+/// Total com acréscimos, o que falta cobrir e a parte em dinheiro, para a tela acompanhar a escolha das formas.
+pub fn previa(banco: &Banco, entrada: &EntradaDeVenda) -> Resultado<Previa> {
+    let configuracao = configuracao::ler(banco)?.operacao;
+    let itens = conferir_itens(banco, &configuracao, &entrada.itens)?;
+    let cobrancas = cobrar_todas(banco, &entrada.pagamentos)?;
+    Ok(Previa {
+        total_itens: reais(itens.total),
+        acrescimos: reais(cobrancas.total - cobrancas.base),
+        total: reais(itens.total + cobrancas.total - cobrancas.base),
+        restante: reais(itens.total - cobrancas.base),
+        dinheiro: reais(cobrancas.dinheiro),
+        a_prazo: reais(cobrancas.a_prazo),
+    })
+}
+
+/// Registra a venda: confere tudo, grava na fila numa só operação e devolve o recibo.
+pub fn registrar(banco: &Banco, operador: &Pessoa, entrada: &EntradaDeVenda) -> Resultado<VendaRegistrada> {
+    let configuracao = configuracao::ler(banco)?.operacao;
+
+    if configuracao.exigir_cliente {
+        return Err(Erro::novo(
+            "cliente_obrigatorio",
+            "Este PDV exige o cliente em toda venda, e a escolha do cliente ainda não existe no desktop.",
+        ));
+    }
+    let caixa = caixa::atual(banco)?;
+    if configuracao.controlar_caixa && caixa.is_none() {
+        return Err(Erro::novo("caixa_fechado", "Abra o caixa antes de vender."));
+    }
+    let itens = conferir_itens(banco, &configuracao, &entrada.itens)?;
+    let cobrancas = cobrar_todas(banco, &entrada.pagamentos)?;
+
+    if cobrancas.base != itens.total {
+        return Err(Erro::novo(
+            "pagamento_nao_fecha",
+            format!(
+                "As formas de pagamento somam R$ {} e os itens, R$ {}. Ajuste os valores.",
+                reais(cobrancas.base).replace('.', ","),
+                reais(itens.total).replace('.', ",")
+            ),
+        ));
+    }
+    if cobrancas.a_prazo > 0 {
+        // Deixar parcelas em aberto é venda a prazo, e o cliente ainda não pode ser escolhido no desktop.
+        if configuracao.exigir_cliente_saldo_aberto {
+            return Err(Erro::novo(
+                "cliente_obrigatorio",
+                "Este PDV exige o cliente quando fica saldo em aberto, e a escolha do cliente ainda não existe no desktop.",
+            ));
+        }
+        if !configuracao.permitir_venda_prazo {
+            return Err(Erro::novo("venda_a_prazo_proibida", "Este PDV não permite venda a prazo."));
+        }
+    }
+
+    // O troco só existe sobre o dinheiro: o que o cliente entregou menos a parte da venda paga em dinheiro.
+    let entregue = if cobrancas.dinheiro > 0 {
+        let informado = entrada.valor_entregue.as_deref().map(str::trim).filter(|t| !t.is_empty());
+        let entregue = match informado {
+            None => cobrancas.dinheiro,
+            Some(texto) => escalado(texto, 2).ok_or_else(|| {
+                Erro::novo("valor_invalido", "Informe o dinheiro recebido em reais, por exemplo 50 ou 50,00.")
+            })?,
+        };
+        if entregue < cobrancas.dinheiro {
+            return Err(Erro::novo("valor_insuficiente", "O dinheiro recebido é menor que a parte paga em dinheiro."));
+        }
+        if !configuracao.permitir_troco && entregue != cobrancas.dinheiro {
+            return Err(Erro::novo("troco_proibido", "Este PDV não permite troco: receba o valor exato."));
+        }
+        Some(entregue)
+    } else {
+        None
+    };
+
+    let acrescimos = cobrancas.total - cobrancas.base;
+    let total = reais(itens.total + acrescimos);
     let dados = json!({
         "cliente_id": null, "cliente_operacao": null, "vendedor_id": null, "observacao": null,
-        "valor_bruto": reais(bruto), "valor": total, "valor_entregue": reais(entregue),
+        "valor_bruto": reais(itens.bruto), "valor": total,
+        "valor_entregue": entregue.map(reais),
         "desconto_adicional": "0", "acrescimo_adicional": "0",
-        "itens": itens,
-        "pagamentos": [{
-            "codigo_identificacao": ulid::Ulid::new().to_string(),
-            "forma_pagamento_id": dinheiro.forma_id,
-            "parcelamento_id": dinheiro.condicao_id,
-            "valor_base": total, "valor_total": total,
-            "dia_vencimento": hoje.day(), "periodicidade": "P1M", "modalidade": "avista",
-            "parcelas": [{
-                "numero_parcela": "1/1", "numero_documento": ulid::Ulid::new().to_string(),
-                "valor": total, "valor_receber": reais(receber),
-                "data_vencimento": data, "status": "QUITADO", "valor_pago": total, "data_pagamento": data,
-            }],
-        }],
+        "itens": itens.json,
+        "pagamentos": cobrancas.lista.iter().map(|c| c.json.clone()).collect::<Vec<_>>(),
     });
 
     let cursor: Option<String> = banco.ler("catalogo_cursor")?;
@@ -296,7 +531,17 @@ pub fn registrar(banco: &Banco, operador: &Pessoa, entrada: &EntradaDeVenda) -> 
         operacao_id,
         numero_local,
         total,
-        entregue: reais(entregue),
-        troco: reais(entregue - total_centavos),
+        pagamentos: cobrancas
+            .lista
+            .iter()
+            .map(|c| PagamentoRegistrado {
+                forma: c.forma.clone(),
+                valor: reais(c.total),
+                parcelas: c.parcelas,
+                a_prazo: c.a_prazo(),
+            })
+            .collect(),
+        entregue: entregue.map(reais),
+        troco: entregue.map(|entregue| reais(entregue - cobrancas.dinheiro)),
     })
 }

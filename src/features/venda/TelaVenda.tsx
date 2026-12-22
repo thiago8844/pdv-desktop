@@ -1,6 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, Search, Trash2 } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -18,17 +18,33 @@ import { consultaDaFila, consultaDoResumo } from "@/features/caixa/consultas";
 import {
   buscarProdutos,
   mensagemDeErro,
+  previaDaVenda,
   registrarVenda,
+  type ItemDaVenda,
   type ProdutoDoCatalogo,
   type VendaRegistrada,
 } from "@/lib/comandos";
 
-import { emReais, escalar, maisUm, precoDaLinha, subtotalDaLinha, totalDaVenda, type Linha } from "./calculos";
+import {
+  centavosDe,
+  emReais,
+  emTexto,
+  escalar,
+  maisUm,
+  pagamentosDaVenda,
+  precoDaLinha,
+  subtotalDaLinha,
+  totalDaVenda,
+  valoresDasFormas,
+  type Linha,
+  type LinhaDePagamento,
+} from "./calculos";
+import { consultaDasFormas } from "./consultas";
+import { PagamentoDaVenda } from "./PagamentoDaVenda";
 
-const emTexto = (centavos: bigint) => (Number(centavos) / 100).toFixed(2).replace(".", ",");
-const dinheiro = (texto: string) => emReais(BigInt(texto.replace(".", "")));
+const dinheiro = (texto: string) => emReais(centavosDe(texto));
 
-// Venda em dinheiro: busca no catálogo local, carrinho e recebimento com troco.
+// Venda no balcão: busca no catálogo local, carrinho e pagamento em uma ou mais formas, com troco sobre o dinheiro.
 export function TelaVenda() {
   const queryClient = useQueryClient();
   const idBusca = useId();
@@ -37,8 +53,18 @@ export function TelaVenda() {
 
   const [termo, setTermo] = useState("");
   const [linhas, setLinhas] = useState<Linha[]>([]);
+  const [formasEscolhidas, setFormasEscolhidas] = useState<LinhaDePagamento[]>([]);
   const [entregue, setEntregue] = useState("");
   const [recibo, setRecibo] = useState<VendaRegistrada | null>(null);
+
+  const { data: formas = [] } = useQuery(consultaDasFormas);
+  // Começa sempre com uma forma (dinheiro, se houver), também depois de cada venda.
+  useEffect(() => {
+    const inicial = formas.find((forma) => forma.tipo === "DINHEIRO") ?? formas[0];
+    if (formasEscolhidas.length === 0 && inicial) {
+      setFormasEscolhidas([{ chave: 1, forma_id: inicial.id, condicao_id: inicial.condicoes[0].id, valor: "" }]);
+    }
+  }, [formas, formasEscolhidas.length]);
 
   const busca = termo.trim();
   const { data: achados = [] } = useQuery({
@@ -48,23 +74,38 @@ export function TelaVenda() {
   });
 
   const total = totalDaVenda(linhas);
-  const recebido = escalar(entregue, 2);
-  const troco = total !== null && recebido !== null ? recebido - total : null;
-  const podeFinalizar = total !== null && total > 0n && troco !== null && troco >= 0n;
+  const itensDaVenda: ItemDaVenda[] = linhas.map(({ produto, quantidade, preco }) => ({
+    id: produto.id,
+    quantidade,
+    valor_unitario: produto.preco === null ? preco : null,
+  }));
+  const valoresDasFormasEscolhidas = valoresDasFormas(formasEscolhidas, total);
+  const pagamentos = pagamentosDaVenda(formasEscolhidas, valoresDasFormasEscolhidas);
+
+  // O núcleo faz as contas (acréscimo da condição, o que falta cobrir, a parte em dinheiro); a tela só mostra.
+  const consultaDaPrevia = total !== null && pagamentos !== null;
+  const { data: previa, error: erroDaPrevia } = useQuery({
+    queryKey: ["previa-da-venda", itensDaVenda, pagamentos],
+    queryFn: () => previaDaVenda(itensDaVenda, pagamentos ?? []),
+    enabled: consultaDaPrevia,
+    placeholderData: keepPreviousData,
+    retry: false,
+  });
+  const atual = consultaDaPrevia ? previa : undefined;
+
+  const emDinheiro = atual ? centavosDe(atual.dinheiro) : 0n;
+  const restante = atual ? centavosDe(atual.restante) : null;
+  const aPrazo = atual ? centavosDe(atual.a_prazo) : 0n;
+  const recebido = entregue.trim() === "" ? emDinheiro : escalar(entregue, 2);
+  const troco = recebido !== null ? recebido - emDinheiro : null;
+  const podeFinalizar = atual !== undefined && restante === 0n && (emDinheiro === 0n || (troco !== null && troco >= 0n));
 
   const venda = useMutation({
-    mutationFn: () =>
-      registrarVenda(
-        linhas.map(({ produto, quantidade, preco }) => ({
-          id: produto.id,
-          quantidade,
-          valor_unitario: produto.preco === null ? preco : null,
-        })),
-        entregue,
-      ),
+    mutationFn: () => registrarVenda(itensDaVenda, pagamentos ?? [], emDinheiro > 0n ? entregue : null),
     onSuccess: (registrada) => {
       setRecibo(registrada);
       setLinhas([]);
+      setFormasEscolhidas([]);
       setEntregue("");
       void queryClient.invalidateQueries(consultaDaFila);
       void queryClient.invalidateQueries(consultaDoResumo);
@@ -209,12 +250,17 @@ export function TelaVenda() {
         </div>
       </section>
 
-      <aside className="flex flex-col gap-4 rounded-md border bg-background p-4">
+      <aside className="flex flex-col gap-4 overflow-auto rounded-md border bg-background p-4">
         <div>
           <p className="text-sm text-muted-foreground">Total</p>
           <p className="text-4xl font-semibold" aria-live="polite">
-            {emReais(total ?? 0n)}
+            {emReais(atual ? centavosDe(atual.total) : (total ?? 0n))}
           </p>
+          {atual && centavosDe(atual.acrescimos) > 0n && (
+            <p className="text-sm text-muted-foreground">
+              Itens {dinheiro(atual.total_itens)} + acréscimos {dinheiro(atual.acrescimos)}
+            </p>
+          )}
         </div>
 
         <form
@@ -225,31 +271,62 @@ export function TelaVenda() {
           }}
           noValidate
         >
-          <Label htmlFor={idEntregue}>Dinheiro recebido (R$)</Label>
-          <Input
-            id={idEntregue}
-            inputMode="decimal"
-            placeholder="0,00"
-            className="h-12 text-right text-lg"
-            value={entregue}
-            aria-invalid={entregue !== "" && recebido === null}
-            disabled={venda.isPending}
-            onChange={(evento) => setEntregue(evento.target.value)}
+          <PagamentoDaVenda
+            formas={formas}
+            linhas={formasEscolhidas}
+            valores={valoresDasFormasEscolhidas}
+            desabilitado={venda.isPending}
+            onChange={setFormasEscolhidas}
           />
-          <Button
-            type="button"
-            variant="outline"
-            disabled={total === null || venda.isPending}
-            onClick={() => total !== null && setEntregue(emTexto(total))}
-          >
-            Valor exato
-          </Button>
+          {formas.length === 0 && (
+            <p className="text-sm text-destructive">O catálogo não tem formas de pagamento. Aguarde a sincronização.</p>
+          )}
+          {total !== null && pagamentos === null && (
+            <p className="text-sm text-destructive">Informe o valor de cada forma de pagamento.</p>
+          )}
+          {restante !== null && restante > 0n && (
+            <p className="text-sm text-destructive">Falta cobrir {emReais(restante)}.</p>
+          )}
+          {restante !== null && restante < 0n && (
+            <p className="text-sm text-destructive">As formas passam {emReais(-restante)} dos itens.</p>
+          )}
+          {erroDaPrevia && consultaDaPrevia && (
+            <p role="alert" className="text-sm text-destructive">
+              {mensagemDeErro(erroDaPrevia)}
+            </p>
+          )}
+          {aPrazo > 0n && (
+            <p className="text-sm text-muted-foreground">
+              {emReais(aPrazo)} ficam em parcelas em aberto, para receber depois.
+            </p>
+          )}
 
-          <div className="flex items-baseline justify-between">
-            <span className="text-sm text-muted-foreground">Troco</span>
-            <span className="text-2xl font-semibold">{troco !== null && troco >= 0n ? emReais(troco) : "—"}</span>
-          </div>
-          {troco !== null && troco < 0n && <p className="text-sm text-destructive">O dinheiro recebido é menor que o total.</p>}
+          {emDinheiro > 0n && (
+            <>
+              <Label htmlFor={idEntregue}>Dinheiro recebido (R$) · {emReais(emDinheiro)} em dinheiro</Label>
+              <Input
+                id={idEntregue}
+                inputMode="decimal"
+                placeholder={emTexto(emDinheiro)}
+                className="h-12 text-right text-lg"
+                value={entregue}
+                aria-invalid={entregue !== "" && recebido === null}
+                disabled={venda.isPending}
+                onChange={(evento) => setEntregue(evento.target.value)}
+              />
+              <Button type="button" variant="outline" disabled={venda.isPending} onClick={() => setEntregue(emTexto(emDinheiro))}>
+                Valor exato
+              </Button>
+              <div className="flex items-baseline justify-between">
+                <span className="text-sm text-muted-foreground">Troco</span>
+                <span className="text-2xl font-semibold">{troco !== null && troco >= 0n ? emReais(troco) : "—"}</span>
+              </div>
+              {troco !== null && troco < 0n && (
+                <p className="text-sm text-destructive">O dinheiro recebido é menor que a parte em dinheiro.</p>
+              )}
+            </>
+          )}
+
           {linhas.length > 0 && total === null && (
             <p className="text-sm text-destructive">Corrija a quantidade ou o preço destacados na lista.</p>
           )}
@@ -269,6 +346,7 @@ export function TelaVenda() {
             disabled={linhas.length === 0 || venda.isPending}
             onClick={() => {
               setLinhas([]);
+              setFormasEscolhidas([]);
               setEntregue("");
               venda.reset();
             }}
@@ -288,10 +366,24 @@ export function TelaVenda() {
             <dl className="grid grid-cols-2 gap-y-2 text-lg">
               <dt className="text-muted-foreground">Total</dt>
               <dd className="text-right">{dinheiro(recibo.total)}</dd>
-              <dt className="text-muted-foreground">Recebido</dt>
-              <dd className="text-right">{dinheiro(recibo.entregue)}</dd>
-              <dt className="text-2xl font-semibold">Troco</dt>
-              <dd className="text-right text-2xl font-semibold">{dinheiro(recibo.troco)}</dd>
+              {recibo.pagamentos.map((pagamento, indice) => (
+                <Fragment key={indice}>
+                  <dt className="text-muted-foreground">
+                    {pagamento.forma}
+                    {pagamento.parcelas > 1 && ` em ${pagamento.parcelas}x`}
+                    {pagamento.a_prazo && " (em aberto)"}
+                  </dt>
+                  <dd className="text-right">{dinheiro(pagamento.valor)}</dd>
+                </Fragment>
+              ))}
+              {recibo.entregue !== null && recibo.troco !== null && (
+                <>
+                  <dt className="text-muted-foreground">Dinheiro recebido</dt>
+                  <dd className="text-right">{dinheiro(recibo.entregue)}</dd>
+                  <dt className="text-2xl font-semibold">Troco</dt>
+                  <dd className="text-right text-2xl font-semibold">{dinheiro(recibo.troco)}</dd>
+                </>
+              )}
             </dl>
           )}
           <DialogFooter>

@@ -1,4 +1,4 @@
-import type { ProdutoDoCatalogo } from "@/lib/comandos";
+import type { PagamentoDaVenda, ProdutoDoCatalogo } from "@/lib/comandos";
 
 // Só para mostrar o total ao operador: quem confere e grava a venda é o núcleo, com a mesma conta em inteiros.
 // Preço em 1/100.000 de real, quantidade em milésimos, total em centavos.
@@ -55,4 +55,40 @@ export function maisUm(quantidade: string): string {
   const inteiro = novo / 1000n;
   const fracao = (novo % 1000n).toString().padStart(3, "0").replace(/0+$/, "");
   return fracao ? `${inteiro},${fracao}` : `${inteiro}`;
+}
+
+/** Centavos como texto para digitar ("31,80"). */
+export const emTexto = (centavos: bigint) => (Number(centavos) / 100).toFixed(2).replace(".", ",");
+
+/** Lê um valor do núcleo ("12.30", ou "-0.05") em centavos. */
+export const centavosDe = (texto: string) => BigInt(texto.replace(".", ""));
+
+/** Uma forma de pagamento na tela. Valor vazio quer dizer "o que falta". */
+export type LinhaDePagamento = { chave: number; forma_id: number; condicao_id: number; valor: string };
+
+/**
+ * Quanto cada forma cobre dos itens, em centavos. A primeira forma sem valor digitado recebe o que falta; valor
+ * inválido, zero ou sem o que receber fica `null`.
+ */
+export function valoresDasFormas(linhas: LinhaDePagamento[], total: bigint | null): (bigint | null)[] {
+  const digitados = linhas.map((linha) => (linha.valor.trim() === "" ? undefined : escalar(linha.valor, 2)));
+  const soma = digitados.reduce<bigint>((acumulado, valor) => acumulado + (valor ?? 0n), 0n);
+  const vazia = digitados.indexOf(undefined);
+  return digitados.map((valor, indice) => {
+    if (valor === undefined) {
+      if (indice !== vazia || total === null) return null;
+      return total - soma > 0n ? total - soma : null;
+    }
+    return valor !== null && valor > 0n ? valor : null;
+  });
+}
+
+/** O que vai para o núcleo, ou `null` se alguma forma ainda não tem valor válido. */
+export function pagamentosDaVenda(linhas: LinhaDePagamento[], valores: (bigint | null)[]): PagamentoDaVenda[] | null {
+  if (linhas.length === 0 || valores.some((valor) => valor === null)) return null;
+  return linhas.map(({ forma_id, condicao_id }, indice) => ({
+    forma_id,
+    condicao_id,
+    valor: emTexto(valores[indice] as bigint),
+  }));
 }

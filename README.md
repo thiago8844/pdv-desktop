@@ -19,7 +19,7 @@ cd src-tauri && cargo test      # testes do núcleo
 | `src/lib/comandos.ts` | chamadas ao núcleo Rust |
 | `src-tauri/src` | regras, banco local (SQLite), cofre e API |
 
-Telas: liberação do computador, login (usuário e senha), abertura do caixa (`src/features/caixa`), PDV (`src/features/pdv`), venda em dinheiro (`src/features/venda`) e configurações (`src/features/configuracoes`, só gerente).
+Telas: liberação do computador, login (usuário e senha), abertura do caixa (`src/features/caixa`), PDV (`src/features/pdv`), venda com formas de pagamento (`src/features/venda`) e configurações (`src/features/configuracoes`, só gerente).
 
 Caixa: um por computador (`src-tauri/src/caixa.rs`). Quem entra depois continua o caixa aberto. A abertura passa pela fila de envio (`src-tauri/src/fila.rs`): fica gravada no banco e sai para `POST /operacoes/lote` em ordem. A sessão do operador fica só na memória do núcleo.
 
@@ -29,5 +29,7 @@ A interface não fala com a API nem com o banco: chama comandos do Rust.
 Em desenvolvimento a chave de liberação pode apontar para um endereço `http`; no build final só `https`.
 
 Catálogo: baixado de `GET /catalogo` para o banco local (`src-tauri/src/catalogo.rs`), com o cursor gravado na mesma transação. Venda: `src-tauri/src/venda.rs` busca no catálogo local, refaz as contas em inteiros (preço em 1/100.000, quantidade em milésimos, total em centavos) e grava `venda.registrar` na fila; a tela só mostra o total.
+
+Pagamento (`venda.rs`): a venda aceita uma ou mais formas do catálogo (dinheiro, cartão, débito e Pix; boleto e cheque ficam de fora por dependerem de emissão no servidor). Condição de uma parcela é à vista: parcela quitada hoje. Mais de uma parcela é venda a prazo (só com "permitir venda a prazo"): parcelas em aberto, a primeira no mês seguinte e as outras de mês em mês, com o centavo que sobra na última. A soma das formas precisa fechar os itens; o acréscimo da condição soma ao total e a taxa só entra em `valor_receber`. O troco sai só da parte em dinheiro. `previa_da_venda` devolve as contas para a tela, que não calcula acréscimo.
 
 Caixa: o saldo da gaveta é derivado da fila (abertura + vendas em dinheiro + suprimentos − sangrias, sem as operações recusadas) em `caixa.rs`; sangria, suprimento e fechamento viram `caixa.sangria`, `caixa.suprimento` e `caixa.fechar`, presos ao caixa aberto. Só quem abriu o caixa ou um administrador movimenta e fecha, como no servidor. As contas em inteiros ficam em `dinheiro.rs`.

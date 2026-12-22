@@ -6,7 +6,7 @@ use tauri::{State, async_runtime::Mutex};
 
 use crate::caixa::{self, Abertura, CaixaAberto, Fechamento, Movimento, ResumoDoCaixa};
 use crate::catalogo::{self, Situacao};
-use crate::venda::{self, EntradaDeVenda, Produto, VendaRegistrada};
+use crate::venda::{self, EntradaDeVenda, Forma, Previa, Produto, VendaRegistrada};
 use crate::fila::{self, Resumo};
 
 use crate::{
@@ -314,6 +314,22 @@ pub async fn buscar_produtos(app: State<'_, Aplicacao>, termo: String) -> Result
     let memoria = app.memoria.lock().await;
     sessao::exigir_logado(memoria.sessao.as_ref())?;
     venda::buscar(&app.banco, &termo)
+}
+
+/// Formas de pagamento e condições que o balcão pode usar, do catálogo local.
+#[tauri::command]
+pub async fn formas_de_pagamento(app: State<'_, Aplicacao>) -> Resultado<Vec<Forma>> {
+    let memoria = app.memoria.lock().await;
+    sessao::exigir_logado(memoria.sessao.as_ref())?;
+    venda::formas(&app.banco)
+}
+
+/// Total com acréscimos, o que falta cobrir e a parte em dinheiro, enquanto o operador escolhe as formas.
+#[tauri::command]
+pub async fn previa_da_venda(app: State<'_, Aplicacao>, entrada: EntradaDeVenda) -> Resultado<Previa> {
+    let memoria = app.memoria.lock().await;
+    sessao::exigir_logado(memoria.sessao.as_ref())?;
+    venda::previa(&app.banco, &entrada)
 }
 
 /// Grava a venda na fila e tenta enviá-la já. Sem conexão, ela segue no próximo envio.
