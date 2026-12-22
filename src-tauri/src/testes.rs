@@ -145,6 +145,11 @@ impl Servidor {
                     .collect();
                 (200, json!({"operacoes": resultados}))
             }
+            r if r.starts_with("GET /api/pdv/v1/clientes?busca=zul") => (
+                200,
+                json!({"clientes": [{"id": 5, "nome": "Zuleide", "documento": "123.456.789-09"}]}),
+            ),
+            r if r.starts_with("GET /api/pdv/v1/clientes") => (200, json!({"clientes": []})),
             r if r.starts_with("GET /api/pdv/v1/catalogo") => match r.split_once("&cursor=") {
                 None => (
                     200,
@@ -648,6 +653,7 @@ fn vende_em_dinheiro_refazendo_as_contas_e_enfileirando_no_formato_do_servidor()
         itens,
         pagamentos: vec![PagamentoDeEntrada { forma_id: 3, condicao_id: 8, valor: valor.into() }],
         valor_entregue: Some(entregue.into()),
+        cliente: None,
     };
 
     block_on(async {
@@ -736,6 +742,7 @@ fn combina_formas_de_pagamento_com_acrescimo_taxa_parcelas_em_aberto_e_troco_so_
         itens: vec![ItemDeEntrada { id: 12, quantidade: "2".into(), valor_unitario: None }], // 91,80
         pagamentos,
         valor_entregue: entregue.map(str::to_string),
+        cliente: None,
     };
     let erro = |resultado: Resultado<venda::VendaRegistrada>| resultado.err().unwrap().codigo;
 
@@ -828,6 +835,96 @@ fn combina_formas_de_pagamento_com_acrescimo_taxa_parcelas_em_aberto_e_troco_so_
 }
 
 #[test]
+fn identifica_o_cliente_buscando_no_servidor_ou_cadastrando_na_fila() {
+    use crate::{
+        caixa, catalogo, cliente, configuracao, fila,
+        sessao::entrar,
+        venda::{self, ClienteDeEntrada, EntradaDeVenda, ItemDeEntrada, PagamentoDeEntrada},
+    };
+
+    let url = subir(Arc::new(Mutex::new(Servidor::default())));
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+
+    let venda_de = |forma_id, condicao_id, cliente| EntradaDeVenda {
+        itens: vec![ItemDeEntrada { id: 12, quantidade: "2".into(), valor_unitario: None }], // 91,80
+        pagamentos: vec![PagamentoDeEntrada { forma_id, condicao_id, valor: "91,80".into() }],
+        valor_entregue: None,
+        cliente,
+    };
+    let erro = |resultado: Resultado<venda::VendaRegistrada>| resultado.err().unwrap().codigo;
+
+    block_on(async {
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC", true).await.unwrap();
+        let mut dispositivo = Dispositivo { cofre: &cofre, token: &mut token };
+        atualizar(&banco, &mut dispositivo).await.unwrap();
+        let sessao = entrar(&banco, &mut dispositivo, "maria@loja.com", "certa").await.unwrap();
+        let operador = sessao.operador.operador.clone();
+        catalogo::sincronizar(&banco, &mut dispositivo).await.unwrap();
+        caixa::abrir(&banco, &operador, "50", None).unwrap();
+
+        // Busca no servidor: exige 3 caracteres.
+        let codigo = cliente::buscar(&banco, &mut dispositivo, &sessao, "zu").await.err().unwrap().codigo;
+        assert_eq!(codigo, "busca_curta");
+        let achados = cliente::buscar(&banco, &mut dispositivo, &sessao, " zul ").await.unwrap();
+        assert_eq!((achados[0].id, achados[0].nome.as_str()), (5, "Zuleide"));
+        assert!(cliente::buscar(&banco, &mut dispositivo, &sessao, "xyz").await.unwrap().is_empty());
+
+        // Cadastro: nome obrigatório, documento CPF ou CNPJ (guardado com pontuação).
+        let invalido = |nome: &str, doc: &str| cliente::cadastrar(&banco, &operador, nome, doc).err().unwrap().codigo;
+        assert_eq!(invalido("  ", ""), "nome_invalido");
+        assert_eq!(invalido("Ana", "123"), "documento_invalido");
+        let ana = cliente::cadastrar(&banco, &operador, " Ana Lima ", "12345678909").unwrap();
+        assert_eq!((ana.nome.as_str(), ana.documento.as_deref()), ("Ana Lima", Some("123.456.789-09")));
+        let sem_documento = cliente::cadastrar(&banco, &operador, "Bruno", "").unwrap();
+        assert_eq!(sem_documento.documento, None);
+        let cnpj = cliente::cadastrar(&banco, &operador, "Loja X", "12.345.678/0001-95").unwrap();
+        assert_eq!(cnpj.documento.as_deref(), Some("12.345.678/0001-95"));
+
+        // Cliente já conhecido do servidor: a venda cita o `cliente_id`.
+        let dados_da = |id: &str| -> Value {
+            let texto: String = banco.com(|c| c.query_row("SELECT operacao FROM fila WHERE id = ?1", [id], |l| l.get(0))).unwrap();
+            serde_json::from_str(&texto).unwrap()
+        };
+        let conhecido = venda::registrar(&banco, &operador, &venda_de(3, 8, Some(ClienteDeEntrada::Existente { id: 5 }))).unwrap();
+        let operacao = dados_da(&conhecido.operacao_id);
+        assert_eq!((operacao["dados"]["cliente_id"].as_i64(), operacao["dados"]["cliente_operacao"].is_null()), (Some(5), true));
+
+        // Cliente cadastrado aqui: a venda cita a operação e passa a depender dela, depois da abertura do caixa.
+        let nova = venda::registrar(&banco, &operador, &venda_de(3, 8, Some(ClienteDeEntrada::Novo { operacao_id: ana.operacao_id.clone() }))).unwrap();
+        let operacao = dados_da(&nova.operacao_id);
+        assert!(operacao["dados"]["cliente_id"].is_null());
+        assert_eq!(operacao["dados"]["cliente_operacao"], ana.operacao_id.as_str());
+        let caixa_id = caixa::atual(&banco).unwrap().unwrap().operacao_id;
+        assert_eq!(operacao["depende_de"], json!([caixa_id, ana.operacao_id]));
+        let cadastro = dados_da(&ana.operacao_id);
+        assert_eq!(cadastro["tipo"], "cliente.registrar");
+        assert!(cadastro.get("caixa").is_none());
+        assert_eq!(cadastro["dados"]["documento"], "123.456.789-09");
+        assert_eq!(erro(venda::registrar(&banco, &operador, &venda_de(3, 8, Some(ClienteDeEntrada::Novo { operacao_id: "x".into() })))), "cliente_inexistente");
+        assert_eq!(erro(venda::registrar(&banco, &operador, &venda_de(3, 8, Some(ClienteDeEntrada::Novo { operacao_id: conhecido.operacao_id.clone() })))), "cliente_inexistente");
+
+        // As regras da configuração: cliente em toda venda, ou só quando fica saldo em aberto.
+        let mut config = configuracao::ler(&banco).unwrap();
+        config.operacao.exigir_cliente = true;
+        banco.gravar(configuracao::CHAVE, &config).unwrap();
+        assert_eq!(erro(venda::registrar(&banco, &operador, &venda_de(3, 8, None))), "cliente_obrigatorio");
+        assert!(venda::registrar(&banco, &operador, &venda_de(3, 8, Some(ClienteDeEntrada::Existente { id: 5 }))).is_ok());
+        config.operacao.exigir_cliente = false;
+        config.operacao.exigir_cliente_saldo_aberto = true;
+        banco.gravar(configuracao::CHAVE, &config).unwrap();
+        assert!(venda::registrar(&banco, &operador, &venda_de(3, 8, None)).is_ok()); // à vista não exige
+        assert_eq!(erro(venda::registrar(&banco, &operador, &venda_de(4, 12, None))), "cliente_obrigatorio");
+        let a_prazo = venda::registrar(&banco, &operador, &venda_de(4, 12, Some(ClienteDeEntrada::Novo { operacao_id: ana.operacao_id.clone() }))).unwrap();
+        assert!(a_prazo.pagamentos[0].a_prazo);
+
+        // O servidor recebe o cadastro antes da venda que depende dele.
+        fila::enviar(&banco, &mut dispositivo).await.unwrap();
+        assert_eq!(fila::resumo(&banco).unwrap().pendentes, 0);
+    });
+}
+
+#[test]
 fn sangria_suprimento_e_fechamento_fecham_o_saldo_da_gaveta() {
     use crate::{
         api::Pessoa,
@@ -856,6 +953,7 @@ fn sangria_suprimento_e_fechamento_fecham_o_saldo_da_gaveta() {
             itens: vec![ItemDeEntrada { id: 12, quantidade: "2".into(), valor_unitario: None }],
             pagamentos: vec![PagamentoDeEntrada { forma_id: 3, condicao_id: 8, valor: "91,80".into() }],
             valor_entregue: Some("100".into()),
+            cliente: None,
         };
         venda::registrar(&banco, &operador, &venda).unwrap(); // 91,80 em dinheiro (o troco não fica na gaveta)
 

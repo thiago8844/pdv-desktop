@@ -6,6 +6,8 @@ use tauri::{State, async_runtime::Mutex};
 
 use crate::caixa::{self, Abertura, CaixaAberto, Fechamento, Movimento, ResumoDoCaixa};
 use crate::catalogo::{self, Situacao};
+use crate::api::ClienteBuscado;
+use crate::cliente::{self, ClienteNovo};
 use crate::venda::{self, EntradaDeVenda, Forma, Previa, Produto, VendaRegistrada};
 use crate::fila::{self, Resumo};
 
@@ -314,6 +316,29 @@ pub async fn buscar_produtos(app: State<'_, Aplicacao>, termo: String) -> Result
     let memoria = app.memoria.lock().await;
     sessao::exigir_logado(memoria.sessao.as_ref())?;
     venda::buscar(&app.banco, &termo)
+}
+
+/// Busca clientes no servidor. Sem conexão, o erro orienta a cadastrar o cliente.
+#[tauri::command]
+pub async fn buscar_clientes(app: State<'_, Aplicacao>, termo: String) -> Resultado<Vec<ClienteBuscado>> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let Memoria { token, sessao } = &mut *memoria;
+        let aberta = sessao::exigir_logado(sessao.as_ref())?;
+        cliente::buscar(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token }, aberta, &termo).await
+    })
+    .await
+}
+
+/// Cadastra o cliente na fila (funciona sem conexão) e devolve a operação que a venda vai citar.
+#[tauri::command]
+pub async fn cadastrar_cliente(app: State<'_, Aplicacao>, nome: String, documento: String) -> Resultado<ClienteNovo> {
+    let memoria = app.memoria.lock().await;
+    let operador = &sessao::exigir_logado(memoria.sessao.as_ref())?.operador.operador;
+    cliente::cadastrar(&app.banco, operador, &nome, &documento)
 }
 
 /// Formas de pagamento e condições que o balcão pode usar, do catálogo local.

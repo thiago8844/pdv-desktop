@@ -55,6 +55,16 @@ pub struct EntradaDeVenda {
     /// Dinheiro que o cliente entregou. Vazio quando recebe o valor exato, e sem uso se nada é pago em dinheiro.
     #[serde(default)]
     pub valor_entregue: Option<String>,
+    #[serde(default)]
+    pub cliente: Option<ClienteDeEntrada>,
+}
+
+/// Quem compra: um cliente que o servidor já conhece, ou um cadastrado aqui que ainda está na fila.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum ClienteDeEntrada {
+    Existente { id: i64 },
+    Novo { operacao_id: String },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -446,16 +456,45 @@ pub fn previa(banco: &Banco, entrada: &EntradaDeVenda) -> Resultado<Previa> {
     })
 }
 
+/// O cliente no formato do servidor: `cliente_id` para quem ele já conhece, ou `cliente_operacao` para o que foi
+/// cadastrado aqui e ainda está na fila (a venda passa a depender desse cadastro).
+fn cliente_da_venda(banco: &Banco, cliente: Option<&ClienteDeEntrada>) -> Resultado<(Option<i64>, Option<String>)> {
+    match cliente {
+        None => Ok((None, None)),
+        Some(ClienteDeEntrada::Existente { id }) => Ok((Some(*id), None)),
+        Some(ClienteDeEntrada::Novo { operacao_id }) => {
+            use rusqlite::OptionalExtension;
+            let cadastro: Option<(String, String)> = banco.com(|conexao| {
+                conexao
+                    .query_row(
+                        "SELECT json_extract(operacao, '$.tipo'), situacao FROM fila WHERE id = ?1",
+                        [operacao_id],
+                        |linha| Ok((linha.get(0)?, linha.get(1)?)),
+                    )
+                    .optional()
+            })?;
+            match cadastro {
+                Some((tipo, situacao)) if tipo == "cliente.registrar" && situacao != "recusada" => {
+                    Ok((None, Some(operacao_id.clone())))
+                }
+                Some((tipo, _)) if tipo == "cliente.registrar" => Err(Erro::novo(
+                    "cliente_recusado",
+                    "O servidor recusou o cadastro deste cliente. Cadastre-o de novo ou escolha outro.",
+                )),
+                _ => Err(Erro::novo("cliente_inexistente", "O cadastro do cliente não foi encontrado. Escolha o cliente de novo.")),
+            }
+        }
+    }
+}
+
 /// Registra a venda: confere tudo, grava na fila numa só operação e devolve o recibo.
 pub fn registrar(banco: &Banco, operador: &Pessoa, entrada: &EntradaDeVenda) -> Resultado<VendaRegistrada> {
     let configuracao = configuracao::ler(banco)?.operacao;
 
-    if configuracao.exigir_cliente {
-        return Err(Erro::novo(
-            "cliente_obrigatorio",
-            "Este PDV exige o cliente em toda venda, e a escolha do cliente ainda não existe no desktop.",
-        ));
+    if configuracao.exigir_cliente && entrada.cliente.is_none() {
+        return Err(Erro::novo("cliente_obrigatorio", "Identifique o cliente: este PDV exige o cliente em toda venda."));
     }
+    let (cliente_id, cliente_operacao) = cliente_da_venda(banco, entrada.cliente.as_ref())?;
     let caixa = caixa::atual(banco)?;
     if configuracao.controlar_caixa && caixa.is_none() {
         return Err(Erro::novo("caixa_fechado", "Abra o caixa antes de vender."));
@@ -474,11 +513,11 @@ pub fn registrar(banco: &Banco, operador: &Pessoa, entrada: &EntradaDeVenda) -> 
         ));
     }
     if cobrancas.a_prazo > 0 {
-        // Deixar parcelas em aberto é venda a prazo, e o cliente ainda não pode ser escolhido no desktop.
-        if configuracao.exigir_cliente_saldo_aberto {
+        // Deixar parcelas em aberto é venda a prazo.
+        if configuracao.exigir_cliente_saldo_aberto && entrada.cliente.is_none() {
             return Err(Erro::novo(
                 "cliente_obrigatorio",
-                "Este PDV exige o cliente quando fica saldo em aberto, e a escolha do cliente ainda não existe no desktop.",
+                "Identifique o cliente: este PDV exige o cliente quando fica saldo em aberto.",
             ));
         }
         if !configuracao.permitir_venda_prazo {
@@ -509,7 +548,7 @@ pub fn registrar(banco: &Banco, operador: &Pessoa, entrada: &EntradaDeVenda) -> 
     let acrescimos = cobrancas.total - cobrancas.base;
     let total = reais(itens.total + acrescimos);
     let dados = json!({
-        "cliente_id": null, "cliente_operacao": null, "vendedor_id": null, "observacao": null,
+        "cliente_id": cliente_id, "cliente_operacao": cliente_operacao, "vendedor_id": null, "observacao": null,
         "valor_bruto": reais(itens.bruto), "valor": total,
         "valor_entregue": entregue.map(reais),
         "desconto_adicional": "0", "acrescimo_adicional": "0",
@@ -518,13 +557,14 @@ pub fn registrar(banco: &Banco, operador: &Pessoa, entrada: &EntradaDeVenda) -> 
     });
 
     let cursor: Option<String> = banco.ler("catalogo_cursor")?;
-    let (operacao_id, numero_local) = fila::enfileirar_no_caixa(
+    let (operacao_id, numero_local) = fila::enfileirar_dependendo(
         banco,
         "venda.registrar",
         operador.id,
         dados,
         caixa.as_ref().map(|c| c.operacao_id.as_str()),
         cursor.as_deref(),
+        cliente_operacao.as_deref().as_slice(),
     )?;
 
     Ok(VendaRegistrada {

@@ -20,6 +20,7 @@ import {
   mensagemDeErro,
   previaDaVenda,
   registrarVenda,
+  type ClienteDaVenda,
   type ItemDaVenda,
   type ProdutoDoCatalogo,
   type VendaRegistrada,
@@ -39,6 +40,7 @@ import {
   type Linha,
   type LinhaDePagamento,
 } from "./calculos";
+import { ClienteDaVendaCampo } from "./ClienteDaVenda";
 import { consultaDasFormas } from "./consultas";
 import { PagamentoDaVenda } from "./PagamentoDaVenda";
 
@@ -54,6 +56,7 @@ export function TelaVenda() {
   const [termo, setTermo] = useState("");
   const [linhas, setLinhas] = useState<Linha[]>([]);
   const [formasEscolhidas, setFormasEscolhidas] = useState<LinhaDePagamento[]>([]);
+  const [cliente, setCliente] = useState<ClienteDaVenda | null>(null);
   const [entregue, setEntregue] = useState("");
   const [recibo, setRecibo] = useState<VendaRegistrada | null>(null);
 
@@ -101,11 +104,12 @@ export function TelaVenda() {
   const podeFinalizar = atual !== undefined && restante === 0n && (emDinheiro === 0n || (troco !== null && troco >= 0n));
 
   const venda = useMutation({
-    mutationFn: () => registrarVenda(itensDaVenda, pagamentos ?? [], emDinheiro > 0n ? entregue : null),
+    mutationFn: () => registrarVenda(itensDaVenda, pagamentos ?? [], emDinheiro > 0n ? entregue : null, cliente),
     onSuccess: (registrada) => {
       setRecibo(registrada);
       setLinhas([]);
       setFormasEscolhidas([]);
+      setCliente(null);
       setEntregue("");
       void queryClient.invalidateQueries(consultaDaFila);
       void queryClient.invalidateQueries(consultaDoResumo);
@@ -271,6 +275,7 @@ export function TelaVenda() {
           }}
           noValidate
         >
+          <ClienteDaVendaCampo cliente={cliente} desabilitado={venda.isPending} onChange={setCliente} />
           <PagamentoDaVenda
             formas={formas}
             linhas={formasEscolhidas}
@@ -347,6 +352,7 @@ export function TelaVenda() {
             onClick={() => {
               setLinhas([]);
               setFormasEscolhidas([]);
+              setCliente(null);
               setEntregue("");
               venda.reset();
             }}

@@ -4,6 +4,7 @@ mod banco;
 mod caixa;
 mod catalogo;
 mod chave;
+mod cliente;
 mod cofre;
 mod comandos;
 mod configuracao;
@@ -61,6 +62,8 @@ pub fn run() {
             comandos::buscar_produtos,
             comandos::formas_de_pagamento,
             comandos::previa_da_venda,
+            comandos::buscar_clientes,
+            comandos::cadastrar_cliente,
             comandos::registrar_venda,
             comandos::resumo_do_caixa,
             comandos::movimentar_caixa,

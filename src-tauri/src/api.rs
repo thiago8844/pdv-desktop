@@ -123,6 +123,18 @@ pub struct Api {
     base: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClienteBuscado {
+    pub id: i64,
+    pub nome: String,
+    pub documento: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ListaDeClientes {
+    clientes: Vec<ClienteBuscado>,
+}
+
 /// Codifica para uso em query string: mantém só letras, números e `-._~`.
 fn codificar(texto: &str) -> String {
     texto
@@ -292,6 +304,17 @@ impl Api {
         }
         let pedido = self.cliente.get(url).bearer_auth(token);
         self.enviar(pedido).await.map_err(|(erro, _)| erro)
+    }
+
+    /// Clientes por nome ou documento (mínimo de 3 caracteres, até 20 resultados). Só com conexão.
+    pub async fn clientes(&self, token: &str, token_do_operador: &str, busca: &str) -> Resultado<Vec<ClienteBuscado>> {
+        let pedido = self
+            .cliente
+            .get(format!("{}/clientes?busca={}", self.base, codificar(busca)))
+            .bearer_auth(token)
+            .header("X-PDV-Operador", token_do_operador);
+        let lista: ListaDeClientes = self.enviar(pedido).await.map_err(|(erro, _)| erro)?;
+        Ok(lista.clientes)
     }
 
     /// Em caso de erro devolve também o corpo, que pode trazer dados para a recuperação.

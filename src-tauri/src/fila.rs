@@ -38,6 +38,20 @@ pub fn enfileirar_no_caixa(
     caixa: Option<&str>,
     catalogo_cursor: Option<&str>,
 ) -> Resultado<(String, i64)> {
+    enfileirar_dependendo(banco, tipo, operador_id, dados, caixa, catalogo_cursor, &[])
+}
+
+/// Como `enfileirar_no_caixa`, com outras operações da fila de que esta também depende (o cadastro de um cliente
+/// feito offline, por exemplo).
+pub fn enfileirar_dependendo(
+    banco: &Banco,
+    tipo: &str,
+    operador_id: u64,
+    dados: Value,
+    caixa: Option<&str>,
+    catalogo_cursor: Option<&str>,
+    tambem: &[&str],
+) -> Resultado<(String, i64)> {
     let id = ulid::Ulid::new().to_string();
     let ocorrido_em = chrono::Local::now()
         .format("%Y-%m-%dT%H:%M:%S%:z")
@@ -56,7 +70,7 @@ pub fn enfileirar_no_caixa(
             "sequencia": sequencia,
             "operador_id": operador_id,
             "ocorrido_em": ocorrido_em,
-            "depende_de": caixa.into_iter().collect::<Vec<_>>(),
+            "depende_de": caixa.into_iter().chain(tambem.iter().copied()).collect::<Vec<_>>(),
             "dados": dados,
         });
         if let Some(caixa) = caixa {

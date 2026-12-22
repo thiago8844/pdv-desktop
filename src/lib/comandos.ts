@@ -188,8 +188,36 @@ export const buscarProdutos = (termo: string) => invoke<ProdutoDoCatalogo[]>("bu
 export const formasDePagamento = () => invoke<FormaDePagamento[]>("formas_de_pagamento");
 export const previaDaVenda = (itens: ItemDaVenda[], pagamentos: PagamentoDaVenda[]) =>
   invoke<PreviaDaVenda>("previa_da_venda", { entrada: { itens, pagamentos } });
-export const registrarVenda = (itens: ItemDaVenda[], pagamentos: PagamentoDaVenda[], valorEntregue: string | null) =>
-  invoke<VendaRegistrada>("registrar_venda", { entrada: { itens, pagamentos, valor_entregue: valorEntregue } });
+export type ClienteBuscado = { id: number; nome: string; documento: string | null };
+export type ClienteNovo = { operacao_id: string; nome: string; documento: string | null };
+/** Quem compra: um cliente do servidor, ou um cadastrado aqui e ainda na fila de envio. */
+export type ClienteDaVenda = { nome: string; documento: string | null } & (
+  | { tipo: "existente"; id: number }
+  | { tipo: "novo"; operacao_id: string }
+);
+
+export const buscarClientes = (termo: string) => invoke<ClienteBuscado[]>("buscar_clientes", { termo });
+export const cadastrarCliente = (nome: string, documento: string) =>
+  invoke<ClienteNovo>("cadastrar_cliente", { nome, documento });
+
+export const registrarVenda = (
+  itens: ItemDaVenda[],
+  pagamentos: PagamentoDaVenda[],
+  valorEntregue: string | null,
+  cliente: ClienteDaVenda | null,
+) =>
+  invoke<VendaRegistrada>("registrar_venda", {
+    entrada: {
+      itens,
+      pagamentos,
+      valor_entregue: valorEntregue,
+      cliente: !cliente
+        ? null
+        : cliente.tipo === "existente"
+          ? { tipo: "existente", id: cliente.id }
+          : { tipo: "novo", operacao_id: cliente.operacao_id },
+    },
+  });
 
 export const desvincularTerminal = () => invoke<void>("desvincular_terminal");
 export const listarOperadores = () => invoke<Operador[]>("listar_operadores");
