@@ -1,4 +1,5 @@
 mod api;
+mod atualizacao;
 mod ativacao;
 mod banco;
 mod caixa;
@@ -72,6 +73,9 @@ pub fn run() {
             comandos::abrir_gaveta,
             comandos::testar_impressora,
             comandos::impressoras_do_sistema,
+            comandos::versao_do_aplicativo,
+            comandos::verificar_atualizacao,
+            comandos::instalar_atualizacao,
             comandos::produtos_fiscais_incompletos,
             comandos::estado_do_caixa,
             comandos::opcoes_de_abertura,

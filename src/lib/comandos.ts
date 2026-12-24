@@ -467,3 +467,19 @@ export const abrirGaveta = () => invoke<void>("abrir_gaveta");
 export const testarImpressora = () => invoke<void>("testar_impressora");
 export type ImpressoraDoSistema = { nome: string; padrao: boolean };
 export const impressorasDoSistema = () => invoke<ImpressoraDoSistema[]>("impressoras_do_sistema");
+
+// --- Atualização automática
+export type OfertaDeAtualizacao = {
+  versao: string;
+  notas: string | null;
+  publicada_em: string | null;
+  url: string;
+  nome_do_arquivo: string;
+  tamanho: number;
+  obrigatoria: boolean;
+};
+export type ResultadoDaInstalacao = { resultado: "reiniciando" } | { resultado: "manual"; arquivo: string };
+
+export const versaoDoAplicativo = () => invoke<string>("versao_do_aplicativo");
+export const verificarAtualizacao = () => invoke<OfertaDeAtualizacao | null>("verificar_atualizacao");
+export const instalarAtualizacao = () => invoke<ResultadoDaInstalacao>("instalar_atualizacao");

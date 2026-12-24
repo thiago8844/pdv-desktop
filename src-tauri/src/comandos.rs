@@ -7,6 +7,7 @@ use tauri::{State, async_runtime::Mutex};
 use crate::caixa::{self, Abertura, CaixaAberto, Fechamento, Movimento, ResumoDoCaixa};
 use crate::catalogo::{self, Situacao};
 use crate::api::{ClienteBuscado, ConfiguracaoNfce, ResultadoDaConsulta, ResultadoDaTransmissao, SituacaoDaContingencia};
+use crate::atualizacao;
 use crate::impressora::{self, ConfiguracaoImpressora, Linha};
 use crate::nfce::{self, DadosDaConfiguracaoNfce, NotaLocal};
 use crate::cancelamento::{self, VendaDoCaixa};
@@ -810,4 +811,39 @@ pub async fn impressoras_do_sistema(app: State<'_, Aplicacao>) -> Resultado<Vec<
     tauri::async_runtime::spawn_blocking(impressora::impressoras_do_sistema)
         .await
         .map_err(|e| Erro::novo("falha_interna", format!("A consulta foi interrompida: {e}")))
+}
+
+// --- Atualização automática
+
+/// Versão deste aplicativo, para a tela mostrar e o servidor comparar.
+#[tauri::command]
+pub fn versao_do_aplicativo(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+/// Pergunta ao painel central se há versão mais nova. Sem conexão devolve erro `sem_conexao` (a tela ignora em silêncio).
+#[tauri::command]
+pub async fn verificar_atualizacao(app: tauri::AppHandle, estado: State<'_, Aplicacao>) -> Resultado<Option<atualizacao::Oferta>> {
+    let base = atualizacao::url_do_painel(&estado.banco)?;
+    atualizacao::verificar(&base, &app.package_info().version.to_string()).await
+}
+
+/// Baixa, confere e instala a versão mais nova. Consulta de novo o servidor em vez de aceitar uma oferta vinda da tela.
+/// Se o instalador assumir, o aplicativo fecha (o instalador reabre).
+#[tauri::command]
+pub async fn instalar_atualizacao(app: tauri::AppHandle, estado: State<'_, Aplicacao>) -> Resultado<atualizacao::Instalacao> {
+    let base = atualizacao::url_do_painel(&estado.banco)?;
+    let versao = app.package_info().version.to_string();
+    let oferta = atualizacao::verificar(&base, &versao)
+        .await?
+        .ok_or_else(|| Erro::novo("sem_atualizacao", "Não há versão nova para instalar."))?;
+    let pasta = estado.pasta.join("atualizacoes");
+    let arquivo = atualizacao::baixar(&base, &oferta, &pasta).await?;
+    let instalacao = tauri::async_runtime::spawn_blocking(move || atualizacao::instalar(&arquivo))
+        .await
+        .map_err(|e| Erro::novo("falha_interna", format!("A instalação foi interrompida: {e}")))??;
+    if instalacao == atualizacao::Instalacao::Reiniciando {
+        app.exit(0);
+    }
+    Ok(instalacao)
 }
