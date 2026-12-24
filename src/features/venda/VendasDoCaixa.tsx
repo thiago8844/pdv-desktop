@@ -48,7 +48,7 @@ function NfceDaLinha({ venda }: { venda: string }) {
 }
 
 // Vendas do caixa aberto, para conferir e cancelar. O dinheiro de uma venda cancelada sai do saldo da gaveta.
-export function VendasDoCaixa() {
+export function VendasDoCaixa({ className }: { className?: string } = {}) {
   const queryClient = useQueryClient();
   const [aberto, setAberto] = useState(false);
   const [alvo, setAlvo] = useState<VendaDoCaixa | null>(null);
@@ -94,7 +94,7 @@ export function VendasDoCaixa() {
   return (
     <Dialog open={aberto} onOpenChange={fechar}>
       <DialogTrigger asChild>
-        <Button variant="outline">
+        <Button variant="outline" className={className}>
           Vendas <Tecla id="vendasDoCaixa" />
         </Button>
       </DialogTrigger>

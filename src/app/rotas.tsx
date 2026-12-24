@@ -22,6 +22,7 @@ import { TelaAbrirCaixa } from "@/features/caixa/TelaAbrirCaixa";
 import { consultaDaAbertura, consultaDoCaixa } from "@/features/caixa/consultas";
 import { TelaConfiguracoes } from "@/features/configuracoes/TelaConfiguracoes";
 import { TelaLogin } from "@/features/login/TelaLogin";
+import { TelaMenu } from "@/features/pdv/TelaMenu";
 import { TelaPdv } from "@/features/pdv/TelaPdv";
 import { consultaDoTerminal } from "@/features/terminal/consultas";
 import { mensagemDeErro } from "@/lib/comandos";
@@ -66,9 +67,20 @@ const liberado = async () => {
   return estado !== null && !estado.revogado;
 };
 
-const pdv = createRoute({
+// Depois do login: o menu do PDV. Vender é a tela "/venda", que o botão "Iniciar vendas" abre.
+const menu = createRoute({
   getParentRoute: () => raiz,
   path: "/",
+  beforeLoad: async () => {
+    if (!(await liberado())) throw redirect({ to: "/ativacao" });
+    if (!(await queryClient.fetchQuery(consultaDaSessao))) throw redirect({ to: "/login" });
+  },
+  component: TelaMenu,
+});
+
+const pdv = createRoute({
+  getParentRoute: () => raiz,
+  path: "/venda",
   beforeLoad: async () => {
     if (!(await liberado())) throw redirect({ to: "/ativacao" });
     if (!(await queryClient.fetchQuery(consultaDaSessao))) throw redirect({ to: "/login" });
@@ -126,7 +138,7 @@ const ativacao = createRoute({
 });
 
 export const router = createRouter({
-  routeTree: raiz.addChildren([pdv, login, configuracoes, abrirCaixa, ativacao]),
+  routeTree: raiz.addChildren([menu, pdv, login, configuracoes, abrirCaixa, ativacao]),
   // O aplicativo não tem barra de endereço: o histórico fica em memória.
   history: createMemoryHistory({ initialEntries: ["/"] }),
 });

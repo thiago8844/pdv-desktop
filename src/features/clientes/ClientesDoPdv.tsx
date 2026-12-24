@@ -38,7 +38,7 @@ const situacao = (cadastro: CadastroDeCliente) => {
 
 // Cadastro de cliente fora da venda: consulta o servidor (precisa de conexão) e cadastra com o mínimo (nome e
 // documento), que vale também sem conexão. A venda depois acha o cliente pela busca.
-export function ClientesDoPdv() {
+export function ClientesDoPdv({ className }: { className?: string } = {}) {
   const queryClient = useQueryClient();
   const [aberto, setAberto] = useState(false);
   const idBusca = useId();
@@ -98,7 +98,7 @@ export function ClientesDoPdv() {
   return (
     <Dialog open={aberto} onOpenChange={fechar}>
       <DialogTrigger asChild>
-        <Button variant="outline">
+        <Button variant="outline" className={className}>
           <Users aria-hidden />
           Clientes <Tecla id="clientes" />
         </Button>

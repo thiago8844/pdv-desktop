@@ -55,6 +55,8 @@ export const ATALHOS = {
   pendenciasFiscais: { teclas: ["Alt+G"], rotulo: "NFC-e com pendência (tentar de novo)", grupo: "Caixa" },
   fecharCaixa: { teclas: ["Alt+F"], rotulo: "Fechar o caixa", grupo: "Caixa" },
 
+  telaCheia: { teclas: ["F11"], rotulo: "Entrar e sair da tela cheia", grupo: "Geral" },
+  menu: { teclas: ["Alt+M"], rotulo: "Voltar ao menu do PDV", grupo: "Geral" },
   ajuda: { teclas: ["F1"], rotulo: "Mostrar e esconder esta ajuda", grupo: "Geral" },
 } as const satisfies Record<string, Definicao>;
 

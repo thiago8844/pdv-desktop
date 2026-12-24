@@ -118,9 +118,9 @@ describe("a tabela de atalhos", () => {
     }
   });
 
-  it("não ocupa as teclas do sistema (Alt+F4, F11, Ctrl+C/V/X/A/Z)", () => {
+  it("não ocupa as teclas do sistema (Alt+F4, Ctrl+C/V/X/A/Z; F11 é a tela cheia do próprio PDV)", () => {
     const todas = new Set<string>(IDS_DOS_ATALHOS.flatMap((id) => ATALHOS[id].teclas));
-    for (const reservada of ["Alt+F4", "F11", "Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+A", "Ctrl+Z", "Ctrl+Y"]) {
+    for (const reservada of ["Alt+F4", "Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+A", "Ctrl+Z", "Ctrl+Y"]) {
       expect(todas.has(reservada), reservada).toBe(false);
     }
   });

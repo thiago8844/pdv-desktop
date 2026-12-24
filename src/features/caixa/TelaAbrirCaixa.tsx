@@ -36,7 +36,7 @@ export function TelaAbrirCaixa() {
     mutationFn: (dados: FormularioDaAbertura) => abrirCaixa(dados.valor.replace(",", "."), dados.turno || null),
     onSuccess: async (caixa) => {
       queryClient.setQueryData(consultaDoCaixa.queryKey, caixa);
-      await navigate({ to: "/" });
+      await navigate({ to: "/venda" });
     },
   });
 

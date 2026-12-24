@@ -68,7 +68,7 @@ describe("AtalhosProvider", () => {
     expect(apertar(document.body, "F5")).toBe(false);
     expect(apertar(document.body, "F3")).toBe(false);
     // Teclas fora da tabela seguem normalmente.
-    expect(apertar(document.body, "F11")).toBe(true);
+    expect(apertar(document.body, "Home")).toBe(true);
     expect(apertar(document.body, "a", { code: "KeyA" })).toBe(true);
   });
 

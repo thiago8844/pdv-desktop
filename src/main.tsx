@@ -8,7 +8,12 @@ import { router } from "@/app/rotas";
 import { Toaster } from "@/components/ui/sonner";
 import { AtalhosProvider } from "@/features/atalhos/AtalhosProvider";
 
+import { aplicarTema, temaSalvo } from "@/features/aparencia/tema";
+
 import "./index.css";
+
+// Antes de desenhar qualquer coisa, para não piscar o tema errado.
+aplicarTema(temaSalvo(), false);
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

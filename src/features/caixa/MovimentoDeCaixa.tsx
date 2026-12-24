@@ -27,7 +27,7 @@ const TEXTOS = {
 } as const;
 
 // Sangria e suprimento: o núcleo confere as regras e grava na fila.
-export function MovimentoDeCaixa({ tipo }: { tipo: Movimento }) {
+export function MovimentoDeCaixa({ tipo, className }: { tipo: Movimento; className?: string }) {
   const texto = TEXTOS[tipo];
   const queryClient = useQueryClient();
   const idValor = useId();
@@ -74,7 +74,7 @@ export function MovimentoDeCaixa({ tipo }: { tipo: Movimento }) {
       onOpenChange={mudar}
     >
       <DialogTrigger asChild>
-        <Button variant="outline">
+        <Button variant="outline" className={className}>
           {texto.botao} <Tecla id={tipo} />
         </Button>
       </DialogTrigger>

@@ -29,7 +29,7 @@ import { consultaDaFila, consultaDoCaixa, consultaDoResumo } from "./consultas";
 const reais = (texto: string) => `R$ ${texto.replace(".", ",")}`;
 
 // Fechamento: o operador conta o dinheiro; na conferência cega não vê o esperado até fechar.
-export function FecharCaixa() {
+export function FecharCaixa({ className }: { className?: string } = {}) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const idContado = useId();
@@ -59,7 +59,7 @@ export function FecharCaixa() {
   const concluir = async () => {
     queryClient.setQueryData(consultaDoCaixa.queryKey, null);
     queryClient.setQueryData(consultaDoResumo.queryKey, null);
-    await navigate({ to: "/abrir-caixa" });
+    await navigate({ to: "/" });
   };
 
   const enviar = (evento: FormEvent) => {
@@ -81,7 +81,7 @@ export function FecharCaixa() {
   return (
     <Dialog open={aberto} onOpenChange={mudar}>
       <DialogTrigger asChild>
-        <Button variant="outline">
+        <Button variant="outline" className={className}>
           Fechar caixa <Tecla id="fecharCaixa" />
         </Button>
       </DialogTrigger>
