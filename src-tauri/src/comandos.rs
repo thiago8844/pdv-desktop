@@ -847,3 +847,23 @@ pub async fn instalar_atualizacao(app: tauri::AppHandle, estado: State<'_, Aplic
     }
     Ok(instalacao)
 }
+
+// --- Cliente bloqueado
+
+/// O que está guardado sobre o bloqueio, sem rede: a tela decide com isso.
+#[tauri::command]
+pub fn situacao_do_bloqueio(app: State<'_, Aplicacao>) -> Resultado<Option<ativacao::Bloqueio>> {
+    ativacao::bloqueio(&app.banco)
+}
+
+/// Confere com o servidor se a empresa continua bloqueada (ou foi liberada) e devolve a situação.
+#[tauri::command]
+pub async fn verificar_bloqueio(app: State<'_, Aplicacao>) -> Resultado<Option<ativacao::Bloqueio>> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        ativacao::verificar_bloqueio(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token: &mut memoria.token }).await
+    })
+    .await
+}

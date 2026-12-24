@@ -483,3 +483,10 @@ export type ResultadoDaInstalacao = { resultado: "reiniciando" } | { resultado: 
 export const versaoDoAplicativo = () => invoke<string>("versao_do_aplicativo");
 export const verificarAtualizacao = () => invoke<OfertaDeAtualizacao | null>("verificar_atualizacao");
 export const instalarAtualizacao = () => invoke<ResultadoDaInstalacao>("instalar_atualizacao");
+
+// --- Cliente bloqueado
+export type Bloqueio = { mensagem: string; desde_ms: number };
+/** O que está guardado no computador (instantâneo, sem rede). */
+export const situacaoDoBloqueio = () => invoke<Bloqueio | null>("situacao_do_bloqueio");
+/** Confere com o servidor se a empresa continua bloqueada; sem conexão devolve o que já se sabia. */
+export const verificarBloqueio = () => invoke<Bloqueio | null>("verificar_bloqueio");

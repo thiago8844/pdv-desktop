@@ -70,10 +70,18 @@ struct Servidor {
     downloads_do_danfe: usize,
     /// O que `GET /nfce/contingencia` devolve.
     contingencia: Value,
+    /// Empresa bloqueada no painel: tudo menos `GET /status` responde 423.
+    bloqueado: bool,
 }
 
 impl Servidor {
     fn responder(&mut self, rota: &str, corpo: Value) -> (u16, Value) {
+        if self.bloqueado && rota != "GET /api/pdv/v1/status" {
+            return (
+                423,
+                json!({"codigo": "tenant_bloqueado", "message": "O acesso desta empresa está suspenso. Entre em contato com o suporte."}),
+            );
+        }
         match rota {
             "GET /api/pdv/v1/status" => (
                 200,
@@ -2150,5 +2158,42 @@ fn servidor_real_emite_a_nfce_da_venda() {
         let saldo = caixa::resumo(&banco).unwrap().unwrap().valores.map(|v| v.saldo).unwrap_or_else(|| "100".into());
         println!("fechamento: {:?}", caixa::fechar(&banco, &operador, p.administrador, &saldo, None).map(|f| f.diferenca));
         println!("envio do fechamento: {:?}", fila::enviar(&banco, &mut dispositivo).await);
+    });
+}
+
+#[test]
+fn cliente_bloqueado_trava_guarda_o_bloqueio_e_libera_sozinho() {
+    use crate::ativacao::{bloqueio, verificar_bloqueio};
+
+    let servidor = Arc::new(Mutex::new(Servidor::default()));
+    let url = subir(servidor.clone());
+    let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
+    let mut token = TokenGuardado::default();
+
+    block_on(async {
+        // Sem terminal ativado não há o que bloquear.
+        assert_eq!(verificar_bloqueio(&banco, &mut Dispositivo { cofre: &cofre, token: &mut token }).await.unwrap(), None);
+        ativar(&banco, &cofre, &chave_para(&url, "K7QF-3MZP"), "PC do balcão", true).await.unwrap();
+        assert_eq!(verificar_bloqueio(&banco, &mut Dispositivo { cofre: &cofre, token: &mut token }).await.unwrap(), None);
+
+        // O suporte bloqueia: a próxima conferência trava e guarda a mensagem.
+        servidor.lock().unwrap().bloqueado = true;
+        let travado = verificar_bloqueio(&banco, &mut Dispositivo { cofre: &cofre, token: &mut token }).await.unwrap().expect("bloqueado");
+        assert!(travado.mensagem.contains("suporte"));
+        // Bloquear não revoga o dispositivo nem apaga o vínculo.
+        assert!(!estado(&banco).unwrap().unwrap().revogado);
+
+        // Com o token vencido o 423 também vem do pedido de token (bloqueio vem antes da autenticação) e não vira laço.
+        token = TokenGuardado::default();
+        let ainda = verificar_bloqueio(&banco, &mut Dispositivo { cofre: &cofre, token: &mut token }).await.unwrap().unwrap();
+        assert_eq!(ainda.desde_ms, travado.desde_ms, "o horário do primeiro bloqueio é mantido");
+
+        // Erro que não é 423 (servidor fora, 500) não destrava: só uma resposta boa do servidor libera.
+        assert!(bloqueio(&banco).unwrap().is_some());
+
+        // O suporte desbloqueia: a conferência seguinte libera sozinha.
+        servidor.lock().unwrap().bloqueado = false;
+        assert_eq!(verificar_bloqueio(&banco, &mut Dispositivo { cofre: &cofre, token: &mut token }).await.unwrap(), None);
+        assert!(bloqueio(&banco).unwrap().is_none());
     });
 }

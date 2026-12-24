@@ -74,6 +74,8 @@ pub fn run() {
             comandos::testar_impressora,
             comandos::impressoras_do_sistema,
             comandos::versao_do_aplicativo,
+            comandos::situacao_do_bloqueio,
+            comandos::verificar_bloqueio,
             comandos::verificar_atualizacao,
             comandos::instalar_atualizacao,
             comandos::produtos_fiscais_incompletos,

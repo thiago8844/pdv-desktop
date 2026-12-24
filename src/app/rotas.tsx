@@ -10,6 +10,9 @@ import {
 import { useQuery } from "@tanstack/react-query";
 
 import { queryClient } from "@/app/consultas";
+import { consultaDoBloqueio } from "@/features/bloqueio/consultas";
+import { TelaBloqueada } from "@/features/bloqueio/TelaBloqueada";
+import { VigiaDoBloqueio } from "@/features/bloqueio/VigiaDoBloqueio";
 import { AvisoDeAtualizacao } from "@/features/atualizacao/AvisoDeAtualizacao";
 import { FaixaDePendencias } from "@/features/nfce/CentralDePendencias";
 import { FaixaDeContingencia } from "@/features/nfce/CentralDeContingencia";
@@ -26,8 +29,19 @@ import { mensagemDeErro } from "@/lib/comandos";
 // Depois do login, a faixa de contingência aparece no topo de qualquer tela.
 function Raiz() {
   const { data: sessao } = useQuery(consultaDaSessao);
+  const { data: bloqueio } = useQuery(consultaDoBloqueio);
+  // Bloqueado: só esta tela existe. Sem rotas, sem atalhos de teclado, sem como vender.
+  if (bloqueio) {
+    return (
+      <>
+        <VigiaDoBloqueio bloqueado />
+        <TelaBloqueada bloqueio={bloqueio} />
+      </>
+    );
+  }
   return (
     <>
+      <VigiaDoBloqueio bloqueado={false} />
       <AvisoDeAtualizacao />
       {sessao && <FaixaDeContingencia />}
       {sessao && <FaixaDePendencias />}

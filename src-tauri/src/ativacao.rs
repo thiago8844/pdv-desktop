@@ -53,6 +53,46 @@ pub fn marcar_revogado(banco: &Banco) -> Resultado<()> {
     banco.gravar(VINCULO, &vinculo)
 }
 
+const BLOQUEIO: &str = "cliente_bloqueado";
+const MENSAGEM_DO_BLOQUEIO: &str = "Cliente bloqueado. Entre em contato com o suporte.";
+
+/// Empresa suspensa no painel: o servidor responde 423 `tenant_bloqueado`. Fica guardado para o aplicativo continuar
+/// travado ao reabrir mesmo sem internet (senão bastaria desligar a rede para vender).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct Bloqueio {
+    pub mensagem: String,
+    pub desde_ms: i64,
+}
+
+pub fn marcar_bloqueio(banco: &Banco, mensagem: &str) -> Resultado<()> {
+    // Mantém o horário do primeiro 423; a mensagem do servidor nunca traz o motivo interno.
+    let desde_ms = bloqueio(banco)?.map_or_else(agora_ms, |b| b.desde_ms);
+    let mensagem = if mensagem.trim().is_empty() { MENSAGEM_DO_BLOQUEIO } else { mensagem };
+    banco.gravar(BLOQUEIO, &Bloqueio { mensagem: mensagem.to_string(), desde_ms })
+}
+
+pub fn liberar_bloqueio(banco: &Banco) -> Resultado<()> {
+    if banco.ler::<Bloqueio>(BLOQUEIO)?.is_some() {
+        banco.apagar(BLOQUEIO)?;
+    }
+    Ok(())
+}
+
+pub fn bloqueio(banco: &Banco) -> Resultado<Option<Bloqueio>> {
+    banco.ler(BLOQUEIO)
+}
+
+/// Pergunta ao servidor (`GET /terminal`) se a empresa continua bloqueada e devolve o que ficou guardado. Sem conexão ou
+/// com qualquer outro erro, vale o que já se sabia.
+pub async fn verificar_bloqueio(banco: &Banco, dispositivo: &mut Dispositivo<'_>) -> Resultado<Option<Bloqueio>> {
+    if let Some(estado) = estado(banco)?
+        && !estado.revogado
+    {
+        let _ = atualizar(banco, dispositivo).await;
+    }
+    bloqueio(banco)
+}
+
 pub fn estado(banco: &Banco) -> Resultado<Option<EstadoDoTerminal>> {
     let Some(vinculo) = banco.ler::<Vinculo>(VINCULO)? else {
         return Ok(None);
@@ -226,6 +266,18 @@ impl Dispositivo<'_> {
                 outro => break outro,
             }
         };
+
+        // Toda chamada do dispositivo passa por aqui: é onde se aprende que a empresa foi bloqueada (423) ou liberada.
+        // Erro de rede não diz nada: o bloqueio nunca é decidido sem resposta do servidor.
+        match &resultado {
+            Err(erro) if erro.codigo == "tenant_bloqueado" => {
+                let _ = marcar_bloqueio(banco, &erro.mensagem);
+            }
+            Ok(_) => {
+                let _ = liberar_bloqueio(banco);
+            }
+            Err(_) => {}
+        }
 
         if resultado
             .as_ref()
