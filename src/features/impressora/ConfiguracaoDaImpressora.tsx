@@ -11,6 +11,7 @@ import {
   abrirGaveta,
   type ConexaoDaImpressora,
   type ConfiguracaoDaImpressora,
+  type ImpressoraDoSistema,
   impressorasDoSistema,
   mensagemDeErro,
   type QuandoAbrirAGaveta,
@@ -26,6 +27,7 @@ type Tipo = ConexaoDaImpressora["tipo"];
 
 export const ROTULO_DA_CONEXAO: Record<Tipo, string> = {
   nenhuma: "Sem impressora térmica",
+  sistema: "Impressora instalada neste computador",
   rede: "Rede (IP e porta 9100)",
   compartilhada: "Compartilhada em um PC Windows",
   cups: "Fila do sistema (CUPS, Linux e macOS)",
@@ -33,6 +35,8 @@ export const ROTULO_DA_CONEXAO: Record<Tipo, string> = {
 };
 
 const AJUDA: Record<Tipo, string> = {
+  sistema:
+    "Imprime direto, sem abrir diálogo, na impressora instalada no sistema: a padrão do computador ou a que você escolher aqui. Funciona no Windows, Linux e macOS.",
   nenhuma: "O comprovante sai pela impressão comum do sistema.",
   rede: "Impressora com cabo de rede ou Wi-Fi. Imprima o autoteste da impressora para ver o IP. Funciona em qualquer sistema.",
   compartilhada:
@@ -42,6 +46,7 @@ const AJUDA: Record<Tipo, string> = {
 };
 
 const NOVA: Record<Tipo, ConexaoDaImpressora> = {
+  sistema: { tipo: "sistema", nome: null },
   nenhuma: { tipo: "nenhuma" },
   rede: { tipo: "rede", endereco: "", porta: 9100 },
   compartilhada: { tipo: "compartilhada", servidor: "", nome: "", usuario: null },
@@ -58,6 +63,8 @@ export const resumoDaImpressora = (configuracao: ConfiguracaoDaImpressora) => {
       return `Rede: ${conexao.endereco}:${conexao.porta}`;
     case "compartilhada":
       return `Windows: \\\\${conexao.servidor}\\${conexao.nome}`;
+    case "sistema":
+      return conexao.nome ? `Impressora: ${conexao.nome}` : "Impressora padrão do sistema";
     case "cups":
       return `Fila do sistema: ${conexao.fila}`;
     case "dispositivo":
@@ -83,7 +90,7 @@ export function ConfiguracaoDaImpressoraTermica() {
   const [formulario, setFormulario] = useState<ConfiguracaoDaImpressora | null>(null);
   const [senha, setSenha] = useState("");
   const [apagarSenha, setApagarSenha] = useState(false);
-  const [sistema, setSistema] = useState<string[] | null>(null);
+  const [sistema, setSistema] = useState<ImpressoraDoSistema[] | null>(null);
   const [sujo, setSujo] = useState(false);
 
   useEffect(() => {
@@ -95,6 +102,18 @@ export function ConfiguracaoDaImpressoraTermica() {
       setSistema(null);
     }
   }, [aberto, salva]);
+
+  const listar = useMutation({
+    mutationFn: impressorasDoSistema,
+    onSuccess: setSistema,
+    onError: (erro) => toast.error(mensagemDeErro(erro)),
+  });
+
+  const tipoAtual = formulario?.conexao.tipo;
+  useEffect(() => {
+    if (aberto && tipoAtual === "sistema" && sistema === null && !listar.isPending) listar.mutate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aberto, tipoAtual]);
 
   const alterar = (mudanca: Partial<ConfiguracaoDaImpressora>) => {
     setFormulario((atual) => (atual ? { ...atual, ...mudanca } : atual));
@@ -119,11 +138,6 @@ export function ConfiguracaoDaImpressoraTermica() {
   const gaveta = useMutation({
     mutationFn: abrirGaveta,
     onSuccess: () => toast.success("Pulso enviado à gaveta."),
-    onError: (erro) => toast.error(mensagemDeErro(erro)),
-  });
-  const listar = useMutation({
-    mutationFn: impressorasDoSistema,
-    onSuccess: setSistema,
     onError: (erro) => toast.error(mensagemDeErro(erro)),
   });
 
@@ -213,6 +227,29 @@ export function ConfiguracaoDaImpressoraTermica() {
                 </div>
               )}
 
+              {conexao.tipo === "sistema" && (
+                <>
+                  <Campo rotulo="Impressora">
+                    <select className={CAMPO} value={conexao.nome ?? ""} onChange={(e) => alterarConexao({ tipo: "sistema", nome: e.target.value || null })}>
+                      <option value="">Padrão do sistema{sistema?.find((i) => i.padrao) ? ` (${sistema.find((i) => i.padrao)!.nome})` : ""}</option>
+                      {sistema?.map((impressora) => (
+                        <option key={impressora.nome} value={impressora.nome}>
+                          {impressora.nome}
+                          {impressora.padrao ? " (padrão)" : ""}
+                        </option>
+                      ))}
+                      {conexao.nome && !sistema?.some((i) => i.nome === conexao.nome) && <option value={conexao.nome}>{conexao.nome}</option>}
+                    </select>
+                  </Campo>
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <Button type="button" variant="outline" size="sm" disabled={listar.isPending} onClick={() => listar.mutate()}>
+                      {listar.isPending && <Loader2 className="animate-spin" aria-hidden />} Atualizar lista
+                    </Button>
+                    {sistema?.length === 0 && <span>Nenhuma impressora instalada foi encontrada.</span>}
+                  </div>
+                </>
+              )}
+
               {conexao.tipo === "cups" && (
                 <>
                   <Campo rotulo="Nome da fila">
@@ -223,7 +260,7 @@ export function ConfiguracaoDaImpressoraTermica() {
                       {listar.isPending && <Loader2 className="animate-spin" aria-hidden />} Ver impressoras do sistema
                     </Button>
                     {sistema?.length === 0 && <span className="text-muted-foreground">Nenhuma impressora encontrada no sistema.</span>}
-                    {sistema?.map((nome) => (
+                    {sistema?.map(({ nome }) => (
                       <Button key={nome} type="button" variant="ghost" size="sm" onClick={() => alterarConexao({ ...conexao, fila: nome })}>
                         {nome}
                       </Button>

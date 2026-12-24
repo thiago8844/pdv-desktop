@@ -50,6 +50,11 @@ pub enum Conexao {
     Cups {
         fila: String,
     },
+    /// Impressora instalada neste computador, em modo cru (sem diálogo, sem driver gráfico).
+    /// `nome` vazio: a impressora padrão do sistema, seja qual for no momento.
+    Sistema {
+        nome: Option<String>,
+    },
     Dispositivo {
         caminho: String,
     },
@@ -131,6 +136,7 @@ impl ConfiguracaoImpressora {
                     return recusa("Informe o nome da fila de impressão do CUPS.");
                 }
             }
+            Conexao::Sistema { .. } => {}
             Conexao::Dispositivo { caminho } => {
                 if caminho.trim().is_empty() {
                     return recusa("Informe o dispositivo da impressora (por exemplo /dev/usb/lp0 ou COM3).");
@@ -279,6 +285,7 @@ pub fn enviar(configuracao: &ConfiguracaoImpressora, bytes: &[u8]) -> Resultado<
         Conexao::Rede { endereco, porta } => enviar_pela_rede(endereco.trim(), *porta, bytes),
         Conexao::Dispositivo { caminho } => enviar_ao_dispositivo(caminho.trim(), bytes),
         Conexao::Cups { fila } => enviar_ao_cups(fila.trim(), bytes),
+        Conexao::Sistema { nome } => enviar_ao_sistema(nome.as_deref().map(str::trim).filter(|n| !n.is_empty()), bytes),
         Conexao::Compartilhada { servidor, nome, usuario } => {
             enviar_ao_compartilhamento(servidor.trim(), nome.trim(), usuario.as_deref().map(str::trim).filter(|u| !u.is_empty()), bytes)
         }
@@ -341,6 +348,61 @@ fn enviar_ao_cups(fila: &str, bytes: &[u8]) -> Resultado<()> {
     let arquivo = Temporario::novo(bytes)?;
     let (programa, argumentos) = comando_do_cups(fila, &arquivo.0);
     executar(&programa, &argumentos, &[]).map_err(|e| falha(format!("o CUPS recusou a fila \"{fila}\" ({e}).")))
+}
+
+/// Programa e argumentos para mandar o arquivo cru a uma impressora instalada. Sem nome, a padrão do sistema.
+pub fn comando_do_sistema(nome: Option<&str>, arquivo: &Path) -> (String, Vec<String>) {
+    if cfg!(windows) {
+        // Escrita direta no spooler (winspool, tipo RAW): não abre diálogo e não passa pelo driver gráfico.
+        let script = format!(
+            r#"$ErrorActionPreference='Stop'
+$nome = {nome}
+if (-not $nome) {{ $nome = (Get-CimInstance Win32_Printer | Where-Object {{ $_.Default }} | Select-Object -First 1).Name }}
+if (-not $nome) {{ throw 'Nenhuma impressora padrão definida no Windows.' }}
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public class Cru {{
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Ansi)] public class Doc {{ [MarshalAs(UnmanagedType.LPStr)] public string n; [MarshalAs(UnmanagedType.LPStr)] public string o; [MarshalAs(UnmanagedType.LPStr)] public string t; }}
+  [DllImport("winspool.Drv", EntryPoint="OpenPrinterA", CharSet=CharSet.Ansi, SetLastError=true)] public static extern bool OpenPrinter(string p, out IntPtr h, IntPtr d);
+  [DllImport("winspool.Drv", SetLastError=true)] public static extern bool ClosePrinter(IntPtr h);
+  [DllImport("winspool.Drv", EntryPoint="StartDocPrinterA", CharSet=CharSet.Ansi, SetLastError=true)] public static extern bool StartDocPrinter(IntPtr h, int l, [In] Doc d);
+  [DllImport("winspool.Drv", SetLastError=true)] public static extern bool EndDocPrinter(IntPtr h);
+  [DllImport("winspool.Drv", SetLastError=true)] public static extern bool StartPagePrinter(IntPtr h);
+  [DllImport("winspool.Drv", SetLastError=true)] public static extern bool EndPagePrinter(IntPtr h);
+  [DllImport("winspool.Drv", SetLastError=true)] public static extern bool WritePrinter(IntPtr h, byte[] b, int c, out int w);
+}}
+'@
+$bytes = [System.IO.File]::ReadAllBytes({arquivo})
+$h = [IntPtr]::Zero
+if (-not [Cru]::OpenPrinter($nome, [ref]$h, [IntPtr]::Zero)) {{ throw "Não encontrei a impressora '$nome'." }}
+$d = New-Object Cru+Doc; $d.n = 'PDV'; $d.t = 'RAW'
+[void][Cru]::StartDocPrinter($h, 1, $d); [void][Cru]::StartPagePrinter($h)
+$w = 0; $ok = [Cru]::WritePrinter($h, $bytes, $bytes.Length, [ref]$w)
+[void][Cru]::EndPagePrinter($h); [void][Cru]::EndDocPrinter($h); [void][Cru]::ClosePrinter($h)
+if (-not $ok) {{ throw 'O Windows recusou os dados da impressora.' }}"#,
+            nome = nome.map(|n| format!("'{}'", n.replace('\'', "''"))).unwrap_or_else(|| "$null".into()),
+            arquivo = format!("'{}'", arquivo.display().to_string().replace('\'', "''")),
+        );
+        ("powershell".into(), vec!["-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), script])
+    } else {
+        let mut argumentos = Vec::new();
+        if let Some(nome) = nome {
+            argumentos.extend(["-d".into(), nome.to_string()]);
+        }
+        argumentos.extend(["-o".into(), "raw".into(), arquivo.display().to_string()]);
+        ("lp".into(), argumentos)
+    }
+}
+
+fn enviar_ao_sistema(nome: Option<&str>, bytes: &[u8]) -> Resultado<()> {
+    let arquivo = Temporario::novo(bytes)?;
+    let (programa, argumentos) = comando_do_sistema(nome, &arquivo.0);
+    executar(&programa, &argumentos, &[]).map_err(|e| {
+        falha(match nome {
+            Some(nome) => format!("o sistema recusou a impressora \"{nome}\" ({e})."),
+            None => format!("o sistema não conseguiu usar a impressora padrão ({e})."),
+        })
+    })
 }
 
 /// Programa, argumentos e variáveis do envio a um compartilhamento do Windows.
@@ -424,15 +486,32 @@ fn executar(programa: &str, argumentos: &[String], ambiente: &[(String, String)]
 }
 
 /// Impressoras que o sistema já conhece (CUPS, ou o spooler do Windows), para ajudar a escolher o nome certo.
-pub fn impressoras_do_sistema() -> Vec<String> {
-    let saida = if cfg!(windows) {
-        Command::new("powershell").args(["-NoProfile", "-Command", "Get-Printer | Select-Object -ExpandProperty Name"]).output()
-    } else {
-        Command::new("lpstat").arg("-e").output()
+pub fn impressoras_do_sistema() -> Vec<ImpressoraDoSistema> {
+    let saida = |programa: &str, argumentos: &[&str]| -> Vec<String> {
+        Command::new(programa)
+            .args(argumentos)
+            .output()
+            .map(|saida| String::from_utf8_lossy(&saida.stdout).lines().map(|linha| linha.trim().to_string()).filter(|linha| !linha.is_empty()).collect())
+            .unwrap_or_default()
     };
-    saida
-        .map(|saida| String::from_utf8_lossy(&saida.stdout).lines().map(|linha| linha.trim().to_string()).filter(|linha| !linha.is_empty()).collect())
-        .unwrap_or_default()
+    let (nomes, padrao) = if cfg!(windows) {
+        (
+            saida("powershell", &["-NoProfile", "-Command", "Get-CimInstance Win32_Printer | Select-Object -ExpandProperty Name"]),
+            saida("powershell", &["-NoProfile", "-Command", "(Get-CimInstance Win32_Printer | Where-Object { $_.Default }).Name"]).into_iter().next(),
+        )
+    } else {
+        // `lpstat -d` responde "destino padrão do sistema: NOME" (ou, em inglês, "system default destination: NOME").
+        let padrao = saida("lpstat", &["-d"]).into_iter().next().and_then(|linha| linha.rsplit_once(": ").map(|(_, nome)| nome.trim().to_string()));
+        (saida("lpstat", &["-e"]), padrao)
+    };
+    nomes.into_iter().map(|nome| ImpressoraDoSistema { padrao: padrao.as_deref() == Some(nome.as_str()), nome }).collect()
+}
+
+/// Impressora instalada no computador; `padrao` marca a que o sistema usa quando ninguém escolhe.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ImpressoraDoSistema {
+    pub nome: String,
+    pub padrao: bool,
 }
 
 #[cfg(test)]
@@ -551,6 +630,18 @@ mod testes {
             assert_eq!(argumentos[3..], ["-U", "caixa"]);
             assert_eq!(ambiente, vec![("PASSWD".to_string(), "segredo".to_string())]);
         }
+    }
+
+    #[test]
+    fn impressora_do_sistema_usa_a_padrao_quando_nao_ha_nome() {
+        if cfg!(unix) {
+            let arquivo = Path::new("/tmp/x.bin");
+            assert_eq!(comando_do_sistema(None, arquivo).1, vec!["-o", "raw", "/tmp/x.bin"]);
+            assert_eq!(comando_do_sistema(Some("EPSON"), arquivo).1, vec!["-d", "EPSON", "-o", "raw", "/tmp/x.bin"]);
+        }
+        let valida = |nome| ConfiguracaoImpressora { conexao: Conexao::Sistema { nome }, ..Default::default() }.validar().is_ok();
+        assert!(valida(None));
+        assert!(valida(Some("EPSON".into())));
     }
 
     #[test]

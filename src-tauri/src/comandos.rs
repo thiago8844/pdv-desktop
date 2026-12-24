@@ -802,7 +802,7 @@ pub async fn testar_impressora(app: State<'_, Aplicacao>) -> Resultado<()> {
 
 /// Impressoras que o sistema já conhece, para o gerente escolher o nome certo. Só o gerente.
 #[tauri::command]
-pub async fn impressoras_do_sistema(app: State<'_, Aplicacao>) -> Resultado<Vec<String>> {
+pub async fn impressoras_do_sistema(app: State<'_, Aplicacao>) -> Resultado<Vec<impressora::ImpressoraDoSistema>> {
     {
         let memoria = app.memoria.lock().await;
         sessao::exigir_gerente(memoria.sessao.as_ref())?;

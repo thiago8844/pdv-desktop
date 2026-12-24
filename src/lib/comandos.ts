@@ -436,6 +436,7 @@ export type ConexaoDaImpressora =
   | { tipo: "rede"; endereco: string; porta: number }
   | { tipo: "compartilhada"; servidor: string; nome: string; usuario: string | null }
   | { tipo: "cups"; fila: string }
+  | { tipo: "sistema"; nome: string | null }
   | { tipo: "dispositivo"; caminho: string };
 export type QuandoAbrirAGaveta = "nunca" | "dinheiro" | "sempre";
 export type ConfiguracaoDaImpressora = {
@@ -464,4 +465,5 @@ export const salvarConfiguracaoDaImpressora = (configuracao: ConfiguracaoDaImpre
 export const imprimirTermico = (linhas: LinhaTermica[]) => invoke<void>("imprimir_termico", { linhas });
 export const abrirGaveta = () => invoke<void>("abrir_gaveta");
 export const testarImpressora = () => invoke<void>("testar_impressora");
-export const impressorasDoSistema = () => invoke<string[]>("impressoras_do_sistema");
+export type ImpressoraDoSistema = { nome: string; padrao: boolean };
+export const impressorasDoSistema = () => invoke<ImpressoraDoSistema[]>("impressoras_do_sistema");
