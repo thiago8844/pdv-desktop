@@ -18,6 +18,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useAtalho } from "@/features/atalhos/contexto";
 import { mensagemFiscalDoProduto } from "@/features/nfce/AvisoFiscalDoProduto";
+import { consultaDaImpressora } from "@/features/impressora/consultas";
+import { deveAbrirAGaveta } from "@/features/impressora/termico";
 import { AvisosDoItem } from "./AvisosDoItem";
 import { consultaDosProdutosIncompletos } from "@/features/nfce/consultas";
 import { NfceDaVenda } from "@/features/nfce/NfceDaVenda";
@@ -28,6 +30,7 @@ import { consultaDaSessao } from "@/features/login/consultas";
 import { consultaDoTerminal } from "@/features/terminal/consultas";
 import {
   buscarProdutos,
+  abrirGaveta,
   mensagemDeErro,
   previaDaVenda,
   registrarVenda,
@@ -105,6 +108,7 @@ export function TelaVenda() {
 
   // Aviso, nunca bloqueio: a venda segue e a nota é que seria rejeitada.
   const { data: incompletos = [] } = useQuery(consultaDosProdutosIncompletos);
+  const { data: impressora } = useQuery(consultaDaImpressora);
   const { data: formas = [] } = useQuery(consultaDasFormas);
   const { data: vendedores = [] } = useQuery(consultaDosVendedores);
   // Começa sempre com uma forma (dinheiro, se houver), também depois de cada venda.
@@ -202,6 +206,10 @@ export function TelaVenda() {
         empresa: empresa?.nome_fantasia ?? empresa?.razao_social ?? null,
         documento: empresa?.cnpj ?? null,
       });
+      // Gaveta: abre na hora, sem esperar o diálogo. Falha (impressora desligada) vira aviso, nunca trava a venda.
+      if (impressora && impressora.conexao.tipo !== "nenhuma" && deveAbrirAGaveta(impressora.abrir_gaveta, registrada)) {
+        abrirGaveta().catch((erro) => toast.error(mensagemDeErro(erro)));
+      }
       reiniciar();
       void queryClient.invalidateQueries(consultaDaFila);
       void queryClient.invalidateQueries(consultaDoResumo);
@@ -882,6 +890,7 @@ export function TelaVenda() {
               recibo={recibo}
               comprovante={abertura?.comprovante ?? "DESATIVADO"}
               promissoria={abertura?.nota_promissoria ?? "DESATIVADO"}
+              termica={impressora ?? null}
             />
           )}
           <DialogFooter>

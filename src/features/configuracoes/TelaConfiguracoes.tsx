@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { ConfiguracaoDaImpressoraTermica } from "@/features/impressora/ConfiguracaoDaImpressora";
 import { ConfiguracaoDaNfce } from "@/features/nfce/ConfiguracaoDaNfce";
 import { mensagemDeErro, type OpcoesPdv, salvarConfiguracaoPdv } from "@/lib/comandos";
 
@@ -365,6 +366,7 @@ export function TelaConfiguracoes() {
           <Escolha control={control} name="comprovante" rotulo="Comprovante da venda" escolhas={COMPROVANTES} />
           <Escolha control={control} name="nota_promissoria" rotulo="Nota promissória" escolhas={NOTAS} />
           <Escolha control={control} name="nfce" rotulo="NFC-e depois da venda" escolhas={POLITICAS_NFCE} />
+          <ConfiguracaoDaImpressoraTermica />
         </Secao>
 
         <Secao titulo="NFC-e da empresa" descricao="Guardada no servidor e usada por todos os caixas. Só aparece com conexão.">

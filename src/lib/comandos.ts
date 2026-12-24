@@ -429,3 +429,39 @@ export const reenviarNfcePendentes = () => invoke<ResultadoDoReenvio>("reenviar_
 export type ProdutoFiscalIncompleto = { id: number; nome: string; problemas: string[] };
 /** Produtos que a NFC-e rejeitaria por cadastro fiscal incompleto. Nunca falha: sem rede, vale a última lista. */
 export const produtosFiscaisIncompletos = () => invoke<ProdutoFiscalIncompleto[]>("produtos_fiscais_incompletos");
+
+// --- Impressora térmica e gaveta
+export type ConexaoDaImpressora =
+  | { tipo: "nenhuma" }
+  | { tipo: "rede"; endereco: string; porta: number }
+  | { tipo: "compartilhada"; servidor: string; nome: string; usuario: string | null }
+  | { tipo: "cups"; fila: string }
+  | { tipo: "dispositivo"; caminho: string };
+export type QuandoAbrirAGaveta = "nunca" | "dinheiro" | "sempre";
+export type ConfiguracaoDaImpressora = {
+  conexao: ConexaoDaImpressora;
+  /** Caracteres por linha: 32 (58 mm), 42 ou 48 (80 mm). */
+  colunas: number;
+  cortar: boolean;
+  abrir_gaveta: QuandoAbrirAGaveta;
+  /** 0 (pino 2) ou 1 (pino 5). */
+  pino_da_gaveta: number;
+  pagina_de_codigos: number;
+  /** Só nas leituras: a senha do compartilhamento está no cofre do sistema. */
+  tem_senha?: boolean;
+};
+export type LinhaTermica = {
+  texto: string;
+  alinhamento?: "esquerda" | "centro" | "direita";
+  negrito?: boolean;
+  grande?: boolean;
+};
+
+export const lerConfiguracaoDaImpressora = () => invoke<ConfiguracaoDaImpressora>("ler_configuracao_impressora");
+/** `senha`: ausente mantém a atual; vazia apaga; texto substitui. */
+export const salvarConfiguracaoDaImpressora = (configuracao: ConfiguracaoDaImpressora, senha?: string) =>
+  invoke<void>("salvar_configuracao_impressora", { configuracao, senha: senha ?? null });
+export const imprimirTermico = (linhas: LinhaTermica[]) => invoke<void>("imprimir_termico", { linhas });
+export const abrirGaveta = () => invoke<void>("abrir_gaveta");
+export const testarImpressora = () => invoke<void>("testar_impressora");
+export const impressorasDoSistema = () => invoke<string[]>("impressoras_do_sistema");

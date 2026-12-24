@@ -7,6 +7,7 @@ use tauri::{State, async_runtime::Mutex};
 use crate::caixa::{self, Abertura, CaixaAberto, Fechamento, Movimento, ResumoDoCaixa};
 use crate::catalogo::{self, Situacao};
 use crate::api::{ClienteBuscado, ConfiguracaoNfce, ResultadoDaConsulta, ResultadoDaTransmissao, SituacaoDaContingencia};
+use crate::impressora::{self, ConfiguracaoImpressora, Linha};
 use crate::nfce::{self, DadosDaConfiguracaoNfce, NotaLocal};
 use crate::cancelamento::{self, VendaDoCaixa};
 use crate::cliente::{self, CadastroDeCliente, ClienteNovo};
@@ -731,4 +732,82 @@ where
     tauri::async_runtime::spawn_blocking(move || tauri::async_runtime::block_on(tarefa))
         .await
         .map_err(|e| Erro::novo("falha_interna", format!("A operação foi interrompida: {e}")))?
+}
+
+// --- Impressora térmica e gaveta
+
+/// Configuração da impressora deste computador, para a venda decidir como imprimir. Qualquer operador logado lê.
+#[tauri::command]
+pub async fn ler_configuracao_impressora(app: State<'_, Aplicacao>) -> Resultado<ConfiguracaoImpressora> {
+    let memoria = app.memoria.lock().await;
+    sessao::exigir_logado(memoria.sessao.as_ref())?;
+    impressora::ler(&app.banco)
+}
+
+/// Grava a impressora. `senha`: ausente mantém a atual; vazia apaga; texto substitui (fica no cofre do sistema).
+#[tauri::command]
+pub async fn salvar_configuracao_impressora(
+    app: State<'_, Aplicacao>,
+    configuracao: ConfiguracaoImpressora,
+    senha: Option<String>,
+) -> Resultado<()> {
+    let memoria = app.memoria.lock().await;
+    sessao::exigir_gerente(memoria.sessao.as_ref())?;
+    impressora::salvar(&app.banco, &configuracao, senha.as_deref())
+}
+
+/// Envia as linhas à impressora térmica. O envio é bloqueante (rede, programa externo): roda fora da thread da interface.
+async fn enviar_a_impressora(banco: std::sync::Arc<crate::banco::Banco>, montar: impl FnOnce(&ConfiguracaoImpressora) -> Vec<u8> + Send + 'static) -> Resultado<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let configuracao = impressora::ler(&banco)?;
+        if !configuracao.configurada() {
+            return Err(Erro::novo(
+                "impressora_nao_configurada",
+                "Nenhuma impressora configurada. O gerente configura em Configurações > Impressora térmica.",
+            ));
+        }
+        impressora::enviar(&configuracao, &montar(&configuracao))
+    })
+    .await
+    .map_err(|e| Erro::novo("falha_interna", format!("A impressão foi interrompida: {e}")))?
+}
+
+#[tauri::command]
+pub async fn imprimir_termico(app: State<'_, Aplicacao>, linhas: Vec<Linha>) -> Resultado<()> {
+    {
+        let memoria = app.memoria.lock().await;
+        sessao::exigir_logado(memoria.sessao.as_ref())?;
+    }
+    enviar_a_impressora(app.banco.clone(), move |configuracao| impressora::montar(&linhas, configuracao)).await
+}
+
+#[tauri::command]
+pub async fn abrir_gaveta(app: State<'_, Aplicacao>) -> Resultado<()> {
+    {
+        let memoria = app.memoria.lock().await;
+        sessao::exigir_logado(memoria.sessao.as_ref())?;
+    }
+    enviar_a_impressora(app.banco.clone(), |configuracao| impressora::montar_gaveta(configuracao)).await
+}
+
+/// Página de teste na impressora salva (acentos, largura, corte). Só o gerente.
+#[tauri::command]
+pub async fn testar_impressora(app: State<'_, Aplicacao>) -> Resultado<()> {
+    {
+        let memoria = app.memoria.lock().await;
+        sessao::exigir_gerente(memoria.sessao.as_ref())?;
+    }
+    enviar_a_impressora(app.banco.clone(), |configuracao| impressora::montar(&impressora::pagina_de_teste(configuracao), configuracao)).await
+}
+
+/// Impressoras que o sistema já conhece, para o gerente escolher o nome certo. Só o gerente.
+#[tauri::command]
+pub async fn impressoras_do_sistema(app: State<'_, Aplicacao>) -> Resultado<Vec<String>> {
+    {
+        let memoria = app.memoria.lock().await;
+        sessao::exigir_gerente(memoria.sessao.as_ref())?;
+    }
+    tauri::async_runtime::spawn_blocking(impressora::impressoras_do_sistema)
+        .await
+        .map_err(|e| Erro::novo("falha_interna", format!("A consulta foi interrompida: {e}")))
 }

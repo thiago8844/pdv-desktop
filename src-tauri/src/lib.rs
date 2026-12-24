@@ -12,6 +12,7 @@ mod configuracao;
 mod dinheiro;
 mod erro;
 mod fila;
+mod impressora;
 mod nfce;
 mod sessao;
 mod venda;
@@ -65,6 +66,12 @@ pub fn run() {
             comandos::nota_da_venda,
             comandos::consultar_nfce,
             comandos::cancelar_nfce,
+            comandos::ler_configuracao_impressora,
+            comandos::salvar_configuracao_impressora,
+            comandos::imprimir_termico,
+            comandos::abrir_gaveta,
+            comandos::testar_impressora,
+            comandos::impressoras_do_sistema,
             comandos::produtos_fiscais_incompletos,
             comandos::estado_do_caixa,
             comandos::opcoes_de_abertura,
