@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Loader2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Loader2, RefreshCw } from "lucide-react";
 import { useState } from "react";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -16,11 +17,11 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useAtalho } from "@/features/atalhos/contexto";
 import { Tecla } from "@/features/atalhos/Tecla";
-import { consultaDaFila, consultaDasVendasDoCaixa, consultaDoResumo } from "@/features/caixa/consultas";
-import { BotaoDoDanfe } from "@/features/nfce/BotaoDoDanfe";
-import { cancelarVenda, mensagemDeErro, notaDaVenda, type VendaDoCaixa } from "@/lib/comandos";
+import { consultaDaAbertura, consultaDaFila, consultaDasVendasDoCaixa, consultaDoResumo } from "@/features/caixa/consultas";
+import { cancelarVenda, mensagemDeErro, notaDaVenda, sincronizarVendas, type VendaDoCaixa } from "@/lib/comandos";
 
 import { centavosDe, emReais } from "./calculos";
+import { DetalheDaVenda } from "./DetalheDaVenda";
 
 const hora = (instante: string) =>
   new Date(instante).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
@@ -35,24 +36,22 @@ const ROTULO_DA_NOTA = {
   cancelada: "NFC-e cancelada",
 } as const;
 
-// Situação da NFC-e da venda e, se já saiu, a reimpressão do DANFE (a cópia fica no computador).
+// Situação da NFC-e da venda, na linha fechada; o que fazer com ela fica nos detalhes.
 function NfceDaLinha({ venda }: { venda: string }) {
   const { data: nota } = useQuery({ queryKey: ["nfce", venda], queryFn: () => notaDaVenda(venda) });
   if (!nota) return null;
-  return (
-    <>
-      <span className="text-xs text-muted-foreground">{ROTULO_DA_NOTA[nota.situacao]}</span>
-      {(nota.situacao === "autorizada" || nota.situacao === "contingencia") && <BotaoDoDanfe venda={venda} tamanho="sm" />}
-    </>
-  );
+  return <span className="text-xs text-muted-foreground">{ROTULO_DA_NOTA[nota.situacao]}</span>;
 }
 
-// Vendas do caixa aberto, para conferir e cancelar. O dinheiro de uma venda cancelada sai do saldo da gaveta.
+// Vendas do caixa aberto, para ver, reimprimir, emitir a nota e cancelar. O dinheiro de uma venda cancelada sai do saldo da gaveta.
 export function VendasDoCaixa({ className }: { className?: string } = {}) {
   const queryClient = useQueryClient();
   const [aberto, setAberto] = useState(false);
   const [alvo, setAlvo] = useState<VendaDoCaixa | null>(null);
   const [motivo, setMotivo] = useState("");
+  const [expandida, setExpandida] = useState<string | null>(null);
+  const { data: abertura } = useQuery(consultaDaAbertura);
+  const comNfce = abertura !== undefined && abertura.nfce !== "nfc_nao";
 
   // A nota da venda escolhida decide o que o cancelamento exige.
   const { data: notaDoAlvo } = useQuery({
@@ -79,12 +78,27 @@ export function VendasDoCaixa({ className }: { className?: string } = {}) {
     },
   });
 
+  const sincronizacao = useMutation({
+    mutationFn: sincronizarVendas,
+    onSuccess: () => toast.success("Vendas sincronizadas.", { id: "vendas-sincronizadas", duration: 2000 }),
+    onError: (erro) => toast.error(mensagemDeErro(erro)),
+    // Mesmo com falha no meio, o que chegou já foi gravado: a tela relê.
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries(consultaDasVendasDoCaixa),
+        queryClient.invalidateQueries({ queryKey: ["nfce"] }),
+        queryClient.invalidateQueries({ queryKey: ["detalhes-da-venda"] }),
+        queryClient.invalidateQueries(consultaDaFila),
+      ]),
+  });
+
   const fechar = (abrir: boolean) => {
     if (cancelamento.isPending) return;
     setAberto(abrir);
     if (!abrir) {
       setAlvo(null);
       setMotivo("");
+      setExpandida(null);
       cancelamento.reset();
     }
   };
@@ -98,7 +112,7 @@ export function VendasDoCaixa({ className }: { className?: string } = {}) {
           Vendas <Tecla id="vendasDoCaixa" />
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-w-2xl">
+      <DialogContent className="max-h-[90vh] overflow-hidden sm:max-w-4xl">
         <DialogHeader>
           <DialogTitle>Vendas do caixa</DialogTitle>
           <DialogDescription>
@@ -149,33 +163,66 @@ export function VendasDoCaixa({ className }: { className?: string } = {}) {
             </DialogFooter>
           </form>
         ) : (
-          <ul className="max-h-96 divide-y overflow-auto rounded-md border">
+          <>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="justify-self-start"
+            disabled={vendas.length === 0 || sincronizacao.isPending}
+            onClick={() => sincronizacao.mutate(vendas.map((venda) => venda.operacao_id))}
+          >
+            {sincronizacao.isPending ? <Loader2 className="animate-spin" aria-hidden /> : <RefreshCw aria-hidden />}
+            Sincronizar vendas
+          </Button>
+          <ul className="max-h-[65vh] divide-y overflow-auto rounded-md border">
             {isLoading && <li className="px-3 py-4 text-sm text-muted-foreground">Carregando…</li>}
             {!isLoading && vendas.length === 0 && (
               <li className="px-3 py-4 text-sm text-muted-foreground">Nenhuma venda neste caixa ainda.</li>
             )}
-            {vendas.map((venda) => (
-              <li key={venda.operacao_id} className="flex items-center justify-between gap-4 px-3 py-2">
-                <div className={venda.cancelada ? "text-muted-foreground line-through" : undefined}>
-                  <p className="font-medium">
-                    Venda nº {venda.numero_local} · {hora(venda.ocorrido_em)} · {emReais(centavosDe(venda.total))}
-                  </p>
-                  <p className="text-xs text-muted-foreground">{venda.formas.join(", ")}</p>
-                </div>
-                <div className="flex items-center gap-3">
-                  <span className="text-xs text-muted-foreground">
-                    {venda.cancelada ? "Cancelada" : venda.enviada ? "Enviada" : "Aguardando envio"}
-                  </span>
-                  {venda.enviada && <NfceDaLinha venda={venda.operacao_id} />}
-                  {venda.pode_cancelar && (
-                    <Button variant="outline" size="sm" onClick={() => setAlvo(venda)}>
-                      Cancelar
-                    </Button>
+            {vendas.map((venda) => {
+              const aberta = expandida === venda.operacao_id;
+              return (
+                <li key={venda.operacao_id}>
+                  <div className="flex items-center justify-between gap-4 px-3 py-2">
+                    <button
+                      type="button"
+                      className="flex flex-1 items-center gap-2 text-left"
+                      aria-expanded={aberta}
+                      onClick={() => setExpandida(aberta ? null : venda.operacao_id)}
+                    >
+                      {aberta ? <ChevronDown className="size-4 shrink-0" aria-hidden /> : <ChevronRight className="size-4 shrink-0" aria-hidden />}
+                      <span className={venda.cancelada ? "text-muted-foreground line-through" : undefined}>
+                        <span className="block font-medium">
+                          Venda nº {venda.numero_local} · {hora(venda.ocorrido_em)} · {emReais(centavosDe(venda.total))}
+                        </span>
+                        <span className="block text-xs text-muted-foreground">{venda.formas.join(", ")}</span>
+                      </span>
+                    </button>
+                    <div className="flex items-center gap-3">
+                      <span className="text-xs text-muted-foreground">
+                        {venda.cancelada ? "Cancelada" : venda.enviada ? "Enviada" : "Aguardando envio"}
+                      </span>
+                      {comNfce && venda.enviada && <NfceDaLinha venda={venda.operacao_id} />}
+                      {venda.pode_cancelar && (
+                        <Button variant="outline" size="sm" onClick={() => setAlvo(venda)}>
+                          Cancelar
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  {aberta && (
+                    <DetalheDaVenda
+                      venda={venda}
+                      sincronizando={sincronizacao.isPending}
+                      aoSincronizar={() => sincronizacao.mutate([venda.operacao_id])}
+                    />
                   )}
-                </div>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
+          </>
         )}
       </DialogContent>
     </Dialog>

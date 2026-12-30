@@ -24,7 +24,7 @@ import { textoDasPendencias } from "@/features/nfce/CentralDePendencias";
 import { escalar } from "@/features/venda/calculos";
 import { fecharCaixa, mensagemDeErro, type Fechamento } from "@/lib/comandos";
 
-import { consultaDaFila, consultaDoCaixa, consultaDoResumo } from "./consultas";
+import { consultaDaAbertura, consultaDaFila, consultaDoCaixa, consultaDoResumo } from "./consultas";
 
 const reais = (texto: string) => `R$ ${texto.replace(".", ",")}`;
 
@@ -40,6 +40,7 @@ export function FecharCaixa({ className }: { className?: string } = {}) {
   const [fechado, setFechado] = useState<Fechamento | null>(null);
 
   const { data: resumo } = useQuery(consultaDoResumo);
+  const cega = useQuery(consultaDaAbertura).data?.conferencia_cega === true;
   const { data: contingencia } = useQuery(consultaDaContingencia);
   const { data: pendencias } = useQuery(consultaDasPendenciasFiscais);
   const valores = resumo?.valores;
@@ -93,12 +94,20 @@ export function FecharCaixa({ className }: { className?: string } = {}) {
               <DialogDescription>O fechamento segue para o servidor assim que houver conexão.</DialogDescription>
             </DialogHeader>
             <dl className="grid grid-cols-2 gap-y-2 text-lg">
-              <dt className="text-muted-foreground">Esperado</dt>
-              <dd className="text-right">{reais(fechado.esperado)}</dd>
+              {fechado.esperado && (
+                <>
+                  <dt className="text-muted-foreground">Esperado</dt>
+                  <dd className="text-right">{reais(fechado.esperado)}</dd>
+                </>
+              )}
               <dt className="text-muted-foreground">Contado</dt>
               <dd className="text-right">{reais(fechado.contado)}</dd>
-              <dt className="font-semibold">Diferença</dt>
-              <dd className="text-right font-semibold">{reais(fechado.diferenca)}</dd>
+              {fechado.diferenca && (
+                <>
+                  <dt className="font-semibold">Diferença</dt>
+                  <dd className="text-right font-semibold">{reais(fechado.diferenca)}</dd>
+                </>
+              )}
             </dl>
             <DialogFooter>
               <Button autoFocus onClick={() => void concluir()}>
@@ -158,7 +167,7 @@ export function FecharCaixa({ className }: { className?: string } = {}) {
               )}
             </div>
             <div className="flex flex-col gap-2">
-              <Label htmlFor={idMotivo}>Motivo da diferença{diferenca === 0n ? " (opcional)" : ""}</Label>
+              <Label htmlFor={idMotivo}>{cega ? "Observação (opcional)" : `Motivo da diferença${diferenca === 0n ? " (opcional)" : ""}`}</Label>
               <Textarea id={idMotivo} value={motivo} disabled={fechamento.isPending} onChange={(evento) => setMotivo(evento.target.value)} />
             </div>
             {fechamento.error && (

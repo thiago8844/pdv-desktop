@@ -849,7 +849,7 @@ fn venda_com_nfce_autorizada_so_cancela_depois_da_nota_e_sem_deixar_a_nota_cance
     let pasta = std::env::temp_dir().join(format!("pdv-cancela-{}", std::process::id()));
     let venda_de = || EntradaDeVenda {
         itens: vec![ItemDeEntrada { id: 12, quantidade: "2".into(), valor_unitario: None, desconto: None }],
-        pagamentos: vec![PagamentoDeEntrada { forma_id: 3, condicao_id: 8, valor: "91,80".into() }],
+        pagamentos: vec![PagamentoDeEntrada { forma_id: 3, condicao_id: 8, valor: "91,80".into(), primeiro_vencimento: None, periodicidade: None }],
         valor_entregue: None,
         desconto: None,
         vendedor_id: None,
@@ -1263,7 +1263,7 @@ fn vende_em_dinheiro_refazendo_as_contas_e_enfileirando_no_formato_do_servidor()
     // Uma forma só: dinheiro, cobrindo `valor` dos itens.
     let entrada = |itens, valor: &str, entregue: &str| EntradaDeVenda {
         itens,
-        pagamentos: vec![PagamentoDeEntrada { forma_id: 3, condicao_id: 8, valor: valor.into() }],
+        pagamentos: vec![PagamentoDeEntrada { forma_id: 3, condicao_id: 8, valor: valor.into(), primeiro_vencimento: None, periodicidade: None }],
         valor_entregue: Some(entregue.into()),
         desconto: None,
         vendedor_id: None,
@@ -1357,7 +1357,7 @@ fn combina_formas_de_pagamento_com_acrescimo_taxa_parcelas_em_aberto_e_troco_so_
     let (banco, cofre) = (Banco::em_memoria().unwrap(), CofreEmMemoria::default());
     let mut token = TokenGuardado::default();
 
-    let pagamento = |forma_id, condicao_id, valor: &str| PagamentoDeEntrada { forma_id, condicao_id, valor: valor.into() };
+    let pagamento = |forma_id, condicao_id, valor: &str| PagamentoDeEntrada { forma_id, condicao_id, valor: valor.into(), primeiro_vencimento: None, periodicidade: None };
     let venda_de = |pagamentos, entregue: Option<&str>| EntradaDeVenda {
         itens: vec![ItemDeEntrada { id: 12, quantidade: "2".into(), valor_unitario: None, desconto: None }], // 91,80
         pagamentos,
@@ -1399,6 +1399,28 @@ fn combina_formas_de_pagamento_com_acrescimo_taxa_parcelas_em_aberto_e_troco_so_
             ("91.80", "4.00", "95.80", "0.00")
         );
         assert_eq!((previa.dinheiro.as_str(), previa.a_prazo.as_str()), ("31.80", "44.00"));
+        // A prévia traz as parcelas que vão ser gravadas, por forma.
+        assert_eq!(previa.pagamentos.len(), 3);
+        assert_eq!(previa.pagamentos[2].parcelas_detalhe.iter().map(|p| p.valor.as_str()).collect::<Vec<_>>(), ["14.66", "14.66", "14.68"]);
+        // O operador escolhe só o 1º vencimento e o intervalo; à vista os dois são ignorados.
+        let parcelado = |data: &str, periodicidade: &str| PagamentoDeEntrada {
+            primeiro_vencimento: Some(data.into()),
+            periodicidade: Some(periodicidade.into()),
+            ..pagamento(4, 12, "91,80")
+        };
+        let inicio = Local::now().date_naive().checked_add_days(chrono::Days::new(10)).unwrap();
+        let em = |dias: u64| inicio.checked_add_days(chrono::Days::new(dias)).unwrap().format("%Y-%m-%d").to_string();
+        let escolhida = venda::previa(&banco, &Alcada::default(), &venda_de(vec![parcelado(&em(0), "P15D")], None)).unwrap();
+        assert_eq!(escolhida.pagamentos[0].parcelas_detalhe.iter().map(|p| p.vencimento.clone()).collect::<Vec<_>>(), [em(0), em(15), em(30)]);
+        assert_eq!(erro(venda::registrar(&banco, &operador, &Alcada::default(), &venda_de(vec![parcelado("2020-01-01", "P1M")], None))), "vencimento_invalido");
+        assert_eq!(erro(venda::registrar(&banco, &operador, &Alcada::default(), &venda_de(vec![parcelado(&em(0), "P9D")], None))), "intervalo_invalido");
+        let avista = PagamentoDeEntrada { primeiro_vencimento: Some("2020-01-01".into()), periodicidade: Some("P9D".into()), ..pagamento(4, 11, "91,80") };
+        assert!(venda::previa(&banco, &Alcada::default(), &venda_de(vec![avista], None)).is_ok());
+        // Boleto em 1x fica a receber, com vencimento no mês seguinte; nunca entra como já pago.
+        let boleto = venda::previa(&banco, &Alcada::default(), &venda_de(vec![pagamento(6, 14, "91,80")], None)).unwrap();
+        assert_eq!((boleto.a_prazo.as_str(), boleto.pagamentos[0].a_prazo), ("91.80", true));
+        let daqui_a_um_mes = Local::now().date_naive().checked_add_months(Months::new(1)).unwrap().format("%Y-%m-%d").to_string();
+        assert_eq!(boleto.pagamentos[0].parcelas_detalhe[0].vencimento, daqui_a_um_mes);
         // Faltando cobrir 40,00 a prévia mostra o que resta; nada é gravado.
         let faltando = venda::previa(&banco, &Alcada::default(), &venda_de(vec![pagamento(3, 8, "51,80")], None)).unwrap();
         assert_eq!(faltando.restante, "40.00");
@@ -1423,7 +1445,18 @@ fn combina_formas_de_pagamento_com_acrescimo_taxa_parcelas_em_aberto_e_troco_so_
         let pagamentos = dados["pagamentos"].as_array().unwrap();
         assert_eq!(pagamentos.len(), 3);
 
-        // Crédito à vista: taxa de 2% só em valor_receber, parcela quitada hoje.
+        // O detalhe da venda é remontado da fila e bate com o recibo, com a bandeira junto da forma.
+        let detalhes = crate::vendas::detalhes(&banco, &recibo.operacao_id).unwrap().venda;
+        assert_eq!(
+            (detalhes.total.as_str(), detalhes.acrescimos.as_str(), detalhes.entregue.as_deref(), detalhes.troco.as_deref()),
+            ("95.80", "4.00", Some("50.00"), Some("18.20"))
+        );
+        assert_eq!(detalhes.itens.len(), 1);
+        assert_eq!(detalhes.itens[0].subtotal, "91.80");
+        assert!(detalhes.pagamentos[2].forma.starts_with("Cartão de crédito · "), "{}", detalhes.pagamentos[2].forma);
+        assert_eq!(detalhes.pagamentos[2].parcelas_detalhe.len(), 3);
+        assert!(detalhes.pagamentos[2].a_prazo && !detalhes.pagamentos[1].a_prazo);
+
         let hoje = Local::now().date_naive();
         let avista = &pagamentos[1];
         assert_eq!((avista["valor_base"].as_str(), avista["valor_total"].as_str(), avista["modalidade"].as_str()), (Some("20.00"), Some("20.00"), Some("avista")));
@@ -1471,7 +1504,7 @@ fn identifica_o_cliente_buscando_no_servidor_ou_cadastrando_na_fila() {
 
     let venda_de = |forma_id, condicao_id, cliente| EntradaDeVenda {
         itens: vec![ItemDeEntrada { id: 12, quantidade: "2".into(), valor_unitario: None, desconto: None }], // 91,80
-        pagamentos: vec![PagamentoDeEntrada { forma_id, condicao_id, valor: "91,80".into() }],
+        pagamentos: vec![PagamentoDeEntrada { forma_id, condicao_id, valor: "91,80".into(), primeiro_vencimento: None, periodicidade: None }],
         valor_entregue: None,
         desconto: None,
         vendedor_id: None,
@@ -1619,7 +1652,7 @@ fn cancela_venda_do_caixa_tirando_o_dinheiro_dela_da_gaveta_e_respeitando_quem_p
 
     let venda_de = |forma_id, condicao_id| EntradaDeVenda {
         itens: vec![ItemDeEntrada { id: 12, quantidade: "2".into(), valor_unitario: None, desconto: None }], // 91,80
-        pagamentos: vec![PagamentoDeEntrada { forma_id, condicao_id, valor: "91,80".into() }],
+        pagamentos: vec![PagamentoDeEntrada { forma_id, condicao_id, valor: "91,80".into(), primeiro_vencimento: None, periodicidade: None }],
         valor_entregue: None,
         desconto: None,
         vendedor_id: None,
@@ -1705,7 +1738,7 @@ fn aplica_desconto_no_item_e_no_total_respeitando_os_limites_do_pdv_e_do_operado
     // 2 × 45,90 = 91,80, com `item` de desconto na linha e `total` no total, pagos em dinheiro por `valor`.
     let venda_de = |item: Option<&str>, total: Option<&str>, valor: &str| EntradaDeVenda {
         itens: vec![ItemDeEntrada { id: 12, quantidade: "2".into(), valor_unitario: None, desconto: item.map(str::to_string) }],
-        pagamentos: vec![PagamentoDeEntrada { forma_id: 3, condicao_id: 8, valor: valor.into() }],
+        pagamentos: vec![PagamentoDeEntrada { forma_id: 3, condicao_id: 8, valor: valor.into(), primeiro_vencimento: None, periodicidade: None }],
         valor_entregue: None,
         desconto: total.map(str::to_string),
         vendedor_id: None,
@@ -1787,7 +1820,7 @@ fn grava_o_vendedor_do_catalogo_e_a_observacao_da_venda() {
 
     let venda_de = |vendedor_id, observacao: Option<&str>| EntradaDeVenda {
         itens: vec![ItemDeEntrada { id: 12, quantidade: "1".into(), valor_unitario: None, desconto: None }],
-        pagamentos: vec![PagamentoDeEntrada { forma_id: 3, condicao_id: 8, valor: "45,90".into() }],
+        pagamentos: vec![PagamentoDeEntrada { forma_id: 3, condicao_id: 8, valor: "45,90".into(), primeiro_vencimento: None, periodicidade: None }],
         valor_entregue: None,
         desconto: None,
         vendedor_id,
@@ -1851,7 +1884,7 @@ fn sangria_suprimento_e_fechamento_fecham_o_saldo_da_gaveta() {
         caixa::abrir(&banco, &operador, "50", None).unwrap();
         let venda = EntradaDeVenda {
             itens: vec![ItemDeEntrada { id: 12, quantidade: "2".into(), valor_unitario: None, desconto: None }],
-            pagamentos: vec![PagamentoDeEntrada { forma_id: 3, condicao_id: 8, valor: "91,80".into() }],
+            pagamentos: vec![PagamentoDeEntrada { forma_id: 3, condicao_id: 8, valor: "91,80".into(), primeiro_vencimento: None, periodicidade: None }],
             valor_entregue: Some("100".into()),
             desconto: None,
         vendedor_id: None,
@@ -1882,7 +1915,7 @@ fn sangria_suprimento_e_fechamento_fecham_o_saldo_da_gaveta() {
         assert_eq!(codigo(caixa::fechar(&banco, &outra, false, "130", Some("x")).map(|_| ())), "caixa_de_outro_operador");
 
         let fechamento = caixa::fechar(&banco, &operador, false, "130", Some("troco errado")).unwrap();
-        assert_eq!((fechamento.esperado.as_str(), fechamento.contado.as_str(), fechamento.diferenca.as_str()), ("131.30", "130.00", "-1.30"));
+        assert_eq!((fechamento.esperado.as_deref(), fechamento.contado.as_str(), fechamento.diferenca.as_deref()), (Some("131.30"), "130.00", Some("-1.30")));
         assert!(caixa::atual(&banco).unwrap().is_none());
         assert!(caixa::resumo(&banco).unwrap().is_none());
 
@@ -1905,6 +1938,15 @@ fn sangria_suprimento_e_fechamento_fecham_o_saldo_da_gaveta() {
 
         fila::enviar(&banco, &mut dispositivo).await.unwrap();
         assert_eq!(fila::resumo(&banco).unwrap().pendentes, 0);
+
+        // Na conferência cega a diferença não exige observação.
+        let mut cega = crate::configuracao::ler(&banco).unwrap();
+        cega.operacao.conferencia_cega = true;
+        cega.plano_contas_id = cega.plano_contas_id.or(Some(1));
+        crate::configuracao::salvar(&banco, &cega).unwrap();
+        caixa::abrir(&banco, &operador, "50", None).unwrap();
+        let cego = caixa::fechar(&banco, &operador, false, "40", None).unwrap();
+        assert_eq!((cego.contado.as_str(), cego.esperado, cego.diferenca), ("40.00", None, None));
     });
 }
 
@@ -1982,7 +2024,7 @@ fn servidor_real_vende_cancela_e_fecha_o_caixa() {
         let cond_dinheiro = dinheiro.condicoes.iter().find(|c| c.parcelas == 1).expect("à vista").id;
         let cartao = formas.iter().find(|f| f.condicoes.iter().any(|c| c.parcelas > 1));
         let entrada = |itens: Vec<ItemDeEntrada>, forma: i64, cond: i64, valor: String, entregue: Option<&str>, desconto: Option<&str>, cliente: Option<ClienteDeEntrada>| EntradaDeVenda {
-            itens, pagamentos: vec![PagamentoDeEntrada { forma_id: forma, condicao_id: cond, valor }],
+            itens, pagamentos: vec![PagamentoDeEntrada { forma_id: forma, condicao_id: cond, valor, primeiro_vencimento: None, periodicidade: None }],
             valor_entregue: entregue.map(Into::into), desconto: desconto.map(Into::into), vendedor_id: None, observacao: Some("teste do PDV desktop".into()), cliente,
         };
 
@@ -2096,7 +2138,7 @@ fn servidor_real_emite_a_nfce_da_venda() {
         let totais = venda::totais_dos_itens(&banco, &alcada, &itens, None).unwrap();
         let registrada = venda::registrar(&banco, &operador, &alcada, &EntradaDeVenda {
             itens,
-            pagamentos: vec![PagamentoDeEntrada { forma_id: dinheiro.id, condicao_id: condicao, valor: totais.liquido.clone() }],
+            pagamentos: vec![PagamentoDeEntrada { forma_id: dinheiro.id, condicao_id: condicao, valor: totais.liquido.clone(), primeiro_vencimento: None, periodicidade: None }],
             valor_entregue: Some("500".into()),
             desconto: None,
             vendedor_id: None,

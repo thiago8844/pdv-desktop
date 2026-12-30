@@ -15,8 +15,10 @@ mod erro;
 mod fila;
 mod impressora;
 mod nfce;
+mod pdf;
 mod sessao;
 mod venda;
+mod vendas;
 #[cfg(test)]
 mod testes;
 
@@ -45,6 +47,7 @@ pub fn run() {
             });
             Ok(())
         })
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             comandos::estado_do_terminal,
             comandos::ativar_terminal,
@@ -61,6 +64,8 @@ pub fn run() {
             comandos::salvar_configuracao_nfce,
             comandos::emitir_nfce,
             comandos::imprimir_danfe,
+            comandos::salvar_danfe,
+            comandos::salvar_pdf,
             comandos::situacao_da_contingencia,
             comandos::transmitir_contingencia,
             comandos::consultar_contingencia,
@@ -93,6 +98,8 @@ pub fn run() {
             comandos::vendedores_do_catalogo,
             comandos::buscar_clientes,
             comandos::vendas_do_caixa,
+            comandos::detalhes_da_venda,
+            comandos::sincronizar_vendas,
             comandos::pendencias_fiscais,
             comandos::reenviar_nfce_pendentes,
             comandos::cancelar_venda,

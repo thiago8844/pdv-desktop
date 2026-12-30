@@ -4,6 +4,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { ArrowLeft, Loader2, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { type Control, Controller, type FieldErrors, type FieldPath, useFieldArray, useForm } from "react-hook-form";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -11,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { consultaDaAbertura } from "@/features/caixa/consultas";
 import { VersaoDoPdv } from "@/features/atualizacao/VersaoDoPdv";
 import { ConfiguracaoDaImpressoraTermica } from "@/features/impressora/ConfiguracaoDaImpressora";
 import { ConfiguracaoDaNfce } from "@/features/nfce/ConfiguracaoDaNfce";
@@ -148,8 +150,28 @@ const NOTAS = [
   { valor: "DESATIVADO", rotulo: "Desativada" },
   { valor: "CLIQUE", rotulo: "Permitir (perguntar nas vendas a prazo)" },
 ];
+/** O interruptor é a própria política do PDV: desligado é `nfc_nao`; ligado começa perguntando. */
+function NfceAtivada({ control }: { control: Control<FormularioConfiguracao> }) {
+  const id = useId();
+  return (
+    <Controller
+      control={control}
+      name="nfce"
+      render={({ field }) => (
+        <div className="flex items-center justify-between gap-4 py-3">
+          <Label htmlFor={id}>NFC-e ativada</Label>
+          <Switch
+            id={id}
+            checked={field.value !== undefined && field.value !== "nfc_nao"}
+            onCheckedChange={(ligada) => field.onChange(ligada ? "nfc_perguntar" : "nfc_nao")}
+          />
+        </div>
+      )}
+    />
+  );
+}
+
 const POLITICAS_NFCE = [
-  { valor: "nfc_nao", rotulo: "Não emitir" },
   { valor: "nfc_perguntar", rotulo: "Perguntar se quer emitir" },
   { valor: "nfc_automatica", rotulo: "Emitir automaticamente" },
 ];
@@ -167,6 +189,8 @@ export function TelaConfiguracoes() {
   const { control, watch, handleSubmit, reset, formState } = formulario;
   const turnos = useFieldArray({ control, name: "operacao.turnos" });
   const turnosHabilitados = watch("operacao.turnos_habilitados");
+  const politicaNfce = watch("nfce");
+  const nfceAtivada = politicaNfce !== undefined && politicaNfce !== "nfc_nao";
 
   useEffect(() => {
     if (configuracao.data) reset(paraFormulario(configuracao.data));
@@ -176,8 +200,11 @@ export function TelaConfiguracoes() {
     mutationFn: (dados: FormularioConfiguracao) => salvarConfiguracaoPdv(paraConfiguracao(dados)),
     onMutate: () => setSalvoEm(null),
     onSuccess: async () => {
+      toast.success("Configurações salvas com sucesso.", { id: "configuracoes-salvas", duration: 2000 });
       setSalvoEm(new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }));
       await queryClient.invalidateQueries(consultaDaConfiguracao);
+      // As telas de venda leem daqui se a NFC-e está ativada.
+      await queryClient.invalidateQueries(consultaDaAbertura);
     },
   });
 
@@ -257,15 +284,6 @@ export function TelaConfiguracoes() {
           </div>
           <Texto control={control} name="caixa.nome" rotulo="Nome do caixa" />
           <Escolha control={control} name="caixa.centro_custo_id" rotulo="Centro de custo deste caixa" escolhas={centrosDoCaixa} />
-          <Texto
-            control={control}
-            name="caixa.serie_nfce"
-            rotulo="Série da NFC-e"
-            inputMode="numeric"
-            placeholder="Ex.: 2"
-            ajuda="Guardada neste caixa para a contingência sem internet. A emissão normal usa a série e o número da empresa (seção NFC-e da empresa)."
-          />
-          <Texto control={control} name="caixa.numero_nfce" rotulo="Próximo número da NFC-e" inputMode="numeric" placeholder="Ex.: 15" />
         </Secao>
 
         <Secao titulo="Vendas e cadastro">
@@ -363,10 +381,9 @@ export function TelaConfiguracoes() {
           <Interruptor control={control} name="operacao.operador_pode_cancelar" rotulo="Operador pode cancelar as próprias vendas" />
         </Secao>
 
-        <Secao titulo="Impressão e fiscal">
+        <Secao titulo="Impressão">
           <Escolha control={control} name="comprovante" rotulo="Comprovante da venda" escolhas={COMPROVANTES} />
           <Escolha control={control} name="nota_promissoria" rotulo="Nota promissória" escolhas={NOTAS} />
-          <Escolha control={control} name="nfce" rotulo="NFC-e depois da venda" escolhas={POLITICAS_NFCE} />
           <ConfiguracaoDaImpressoraTermica />
         </Secao>
 
@@ -374,9 +391,29 @@ export function TelaConfiguracoes() {
           <VersaoDoPdv />
         </Secao>
 
-        <Secao titulo="NFC-e da empresa" descricao="Guardada no servidor e usada por todos os caixas. Só aparece com conexão.">
-          <ConfiguracaoDaNfce />
+        <Secao titulo="NFC-e" descricao="Desativada, o PDV não mostra nada de nota fiscal nas vendas.">
+          <NfceAtivada control={control} />
+          {nfceAtivada && (
+            <>
+              <Escolha control={control} name="nfce" rotulo="NFC-e depois da venda" escolhas={POLITICAS_NFCE} />
+              <Texto
+                control={control}
+                name="caixa.serie_nfce"
+                rotulo="Série da NFC-e"
+                inputMode="numeric"
+                placeholder="Ex.: 2"
+                ajuda="Guardada neste caixa para a contingência sem internet. A emissão normal usa a série e o número da empresa (abaixo)."
+              />
+              <Texto control={control} name="caixa.numero_nfce" rotulo="Próximo número da NFC-e" inputMode="numeric" placeholder="Ex.: 15" />
+            </>
+          )}
         </Secao>
+
+        {nfceAtivada && (
+          <Secao titulo="NFC-e da empresa" descricao="Guardada no servidor e usada por todos os caixas. Só aparece com conexão.">
+            <ConfiguracaoDaNfce />
+          </Secao>
+        )}
       </div>
 
       <footer className="sticky bottom-0 flex items-center justify-between gap-4 border-t bg-background px-4 py-3">

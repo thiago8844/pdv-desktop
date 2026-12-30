@@ -127,7 +127,7 @@ export function ConfiguracaoDaImpressoraTermica() {
       setSujo(false);
       setSenha("");
       await queryClient.invalidateQueries(consultaDaImpressora);
-      toast.success("Impressora salva.");
+      toast.success("Impressora salva com sucesso.", { id: "impressora-salva", duration: 2000 });
     },
   });
   const testar = useMutation({

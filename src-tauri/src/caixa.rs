@@ -363,10 +363,11 @@ pub fn movimentar(
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Fechamento {
-    pub esperado: String,
+    /// `None` na conferência cega: quem fechou não vê; fica no relatório do sistema.
+    pub esperado: Option<String>,
     pub contado: String,
-    /// Contado menos esperado: negativo é falta, positivo é sobra.
-    pub diferenca: String,
+    /// Contado menos esperado: negativo é falta, positivo é sobra. `None` na conferência cega.
+    pub diferenca: Option<String>,
 }
 
 /// Fecha o caixa: grava `caixa.fechar` na fila e libera o computador para uma nova abertura.
@@ -385,7 +386,8 @@ pub fn fechar(
     let esperado = totais(banco, &caixa)?.saldo();
     let diferenca = contado - esperado;
     let motivo = texto_ou_nada(motivo);
-    if operacao.exigir_justificativa_diferenca && diferenca != 0 && motivo.is_none() {
+    // Na conferência cega o operador não sabe se há diferença: a observação é sempre opcional.
+    if !operacao.conferencia_cega && operacao.exigir_justificativa_diferenca && diferenca != 0 && motivo.is_none() {
         return Err(Erro::novo(
             "justificativa_obrigatoria",
             "O dinheiro contado não bate com o esperado. Informe o motivo da diferença.",
@@ -402,5 +404,6 @@ pub fn fechar(
     )?;
     banco.apagar(CHAVE)?;
 
-    Ok(Fechamento { esperado: reais_com_sinal(esperado), contado: reais(contado), diferenca: reais_com_sinal(diferenca) })
+    let visivel = |valor| (!operacao.conferencia_cega).then(|| reais_com_sinal(valor));
+    Ok(Fechamento { esperado: visivel(esperado), contado: reais(contado), diferenca: visivel(diferenca) })
 }

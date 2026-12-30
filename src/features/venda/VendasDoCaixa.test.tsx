@@ -6,12 +6,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AtalhosProvider } from "@/features/atalhos/AtalhosProvider";
 import type { NotaDaVenda, VendaDoCaixa } from "@/lib/comandos";
 
-const comandos = vi.hoisted(() => ({ vendas: vi.fn(), nota: vi.fn(), cancelar: vi.fn() }));
+const comandos = vi.hoisted(() => ({ vendas: vi.fn(), nota: vi.fn(), cancelar: vi.fn(), detalhes: vi.fn(), sincronizar: vi.fn() }));
 vi.mock("@/lib/comandos", async (original) => ({
   ...(await original<typeof import("@/lib/comandos")>()),
   vendasDoCaixa: comandos.vendas,
   notaDaVenda: comandos.nota,
   cancelarVenda: comandos.cancelar,
+  detalhesDaVenda: comandos.detalhes,
+  opcoesDeAbertura: async () => ({ nfce: "nfc_perguntar" }),
+  sincronizarVendas: comandos.sincronizar,
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -87,5 +90,35 @@ describe("cancelamento da venda com NFC-e", () => {
     await waitFor(() => expect(comandos.nota).toHaveBeenCalled());
     expect(screen.queryByRole("note")).toBeNull();
     expect(screen.getByRole("button", { name: "Cancelar venda" })).toBeTruthy();
+  });
+});
+
+describe("detalhes e sincronização", () => {
+  it("expande a venda, mostra os itens e sincroniza só ela", async () => {
+    comandos.vendas.mockResolvedValue([venda]);
+    comandos.nota.mockResolvedValue(nota("autorizada"));
+    comandos.sincronizar.mockResolvedValue(undefined);
+    comandos.detalhes.mockResolvedValue({
+      operacao_id: "V1", numero_local: 3, ocorrido_em: venda.ocorrido_em, total: "91.80", bruto: "91.80", descontos: "0.00", acrescimos: "0.00",
+      itens: [{ nome: "Copo", quantidade: "2.000", unidade: "UN", valor_unitario: "45.90000", desconto: "0.00", subtotal: "91.80" }],
+      pagamentos: [{ forma: "Cartão · Visa", valor: "91.80", parcelas: 2, a_prazo: true, parcelas_detalhe: [{ numero: 1, valor: "45.90", vencimento: "2027-01-22" }] }],
+      vendedor: null, observacao: null, entregue: null, troco: null, cliente: "Ana",
+    });
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <AtalhosProvider>
+          <VendasDoCaixa />
+        </AtalhosProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Vendas/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Venda nº 3/ }));
+
+    const itens = await screen.findByRole("table", { name: "Itens da venda" });
+    expect(itens.textContent).toContain("Copo");
+    expect(screen.getByText("Cartão · Visa · 2x (a receber)")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Cancelar NFC-e" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Sincronizar esta venda" }));
+    await waitFor(() => expect(comandos.sincronizar.mock.calls[0][0]).toEqual(["V1"]));
   });
 });

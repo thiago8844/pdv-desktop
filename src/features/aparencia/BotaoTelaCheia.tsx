@@ -10,7 +10,7 @@ import { toast } from "sonner";
 import { definirTelaCheia, estaEmTelaCheia, reaplicarTelaCheia } from "./telaCheia";
 
 /** Tela cheia no Windows e no Linux, pelo botão ou pela tecla F11. A escolha vale também na próxima abertura. */
-export function BotaoTelaCheia({ className }: { className?: string }) {
+export function BotaoTelaCheia({ className, compacto = false }: { className?: string; /** Só o ícone. */ compacto?: boolean }) {
   const [cheia, setCheia] = useState(false);
 
   useEffect(() => {
@@ -28,10 +28,19 @@ export function BotaoTelaCheia({ className }: { className?: string }) {
   };
   useAtalho("telaCheia", () => void alternar(), { emDialogo: true });
 
+  const rotulo = cheia ? "Sair da tela cheia" : "Tela cheia";
+  if (compacto) {
+    return (
+      <Button type="button" variant="ghost" size="icon-sm" className={className} aria-label={rotulo} title={`${rotulo} (F11)`} onClick={() => void alternar()}>
+        {cheia ? <Minimize aria-hidden /> : <Maximize aria-hidden />}
+      </Button>
+    );
+  }
+
   return (
     <Button type="button" variant="outline" size="sm" className={className} onClick={() => void alternar()}>
       {cheia ? <Minimize aria-hidden /> : <Maximize aria-hidden />}
-      {cheia ? "Sair da tela cheia" : "Tela cheia"} <Tecla id="telaCheia" />
+      {rotulo} <Tecla id="telaCheia" />
     </Button>
   );
 }

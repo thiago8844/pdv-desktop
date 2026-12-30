@@ -46,6 +46,7 @@ import {
   emTexto,
   escalar,
   menosUm,
+  condicaoPadrao,
   pagamentosDaVenda,
   precoDaLinha,
   somarQuantidades,
@@ -115,7 +116,7 @@ export function TelaVenda() {
   useEffect(() => {
     const inicial = formas.find((forma) => forma.tipo === "DINHEIRO") ?? formas[0];
     if (formasEscolhidas.length === 0 && inicial) {
-      setFormasEscolhidas([{ chave: 1, forma_id: inicial.id, condicao_id: inicial.condicoes[0].id, valor: "" }]);
+      setFormasEscolhidas([{ chave: 1, forma_id: inicial.id, condicao_id: condicaoPadrao(inicial), valor: "" }]);
     }
   }, [formas, formasEscolhidas.length]);
 
@@ -260,7 +261,8 @@ export function TelaVenda() {
 
   const fecharRecibo = () => {
     setRecibo(null);
-    campoDeBusca.current?.focus();
+    // O foco volta para a busca pelo `data-foco-padrao`, quando o diálogo termina de fechar.
+    toast.success("Venda concluída com sucesso.", { id: "venda-concluida", duration: 2000 });
   };
 
   // --- Teclado: seleção do item e ações sobre ele
@@ -734,6 +736,7 @@ export function TelaVenda() {
             formas={formas}
             linhas={formasEscolhidas}
             valores={valoresDasFormasEscolhidas}
+            previa={atual?.pagamentos}
             desabilitado={venda.isPending}
             onChange={setFormasEscolhidas}
           />

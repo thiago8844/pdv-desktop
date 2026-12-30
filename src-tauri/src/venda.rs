@@ -2,7 +2,7 @@
 //! no formato que o servidor confere ao centavo (`docs/api-pdv/README.md`, `venda.registrar`).
 //! Dinheiro e quantidade são inteiros: preço em 1/100.000 de real, quantidade em milésimos, total em centavos.
 
-use chrono::{Datelike, Local, Months, NaiveDate};
+use chrono::{Datelike, Days, Local, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -66,6 +66,12 @@ pub struct PagamentoDeEntrada {
     pub condicao_id: i64,
     /// Quanto dos itens esta forma cobre, sem o acréscimo da condição.
     pub valor: String,
+    /// AAAA-MM-DD. Só vale para condição parcelada; vazio é daqui a um mês.
+    #[serde(default)]
+    pub primeiro_vencimento: Option<String>,
+    /// Intervalo entre as parcelas, como no servidor ("P1M"). Só vale para condição parcelada; vazio é mensal.
+    #[serde(default)]
+    pub periodicidade: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -166,6 +172,8 @@ pub struct Previa {
     /// Quanto da venda é pago em dinheiro, com acréscimo: a base do troco.
     pub dinheiro: String,
     pub a_prazo: String,
+    /// Cada forma com as parcelas que a venda vai gerar, na ordem escolhida.
+    pub pagamentos: Vec<PagamentoRegistrado>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -195,6 +203,8 @@ pub struct Condicao {
     pub id: i64,
     pub grupo: String,
     pub parcelas: i64,
+    /// Fica em aberto para receber depois: parcelado, ou boleto (e crediário) mesmo em uma vez.
+    pub a_prazo: bool,
     /// Percentuais em texto, como no catálogo.
     pub taxa: String,
     pub acrescimo: String,
@@ -320,20 +330,24 @@ pub fn formas(banco: &Banco) -> Resultado<Vec<Forma>> {
             else {
                 continue;
             };
-            if parcelas < 1 || (parcelas > 1 && (somente_avista || !permitir_prazo)) {
+            // Boleto só entra como recebido na hora se o cadastro diz que a forma é somente à vista (como no PDV web).
+            let a_prazo = parcelas > 1 || (tipo == "BOLETO" && !somente_avista);
+            if parcelas < 1 || (parcelas > 1 && somente_avista) || (a_prazo && !permitir_prazo) {
                 continue;
             }
             condicoes.push(Condicao {
                 id,
                 grupo: condicao["grupo"].as_str().unwrap_or_default().to_string(),
                 parcelas,
+                a_prazo,
                 taxa: taxa.to_string(),
                 acrescimo: acrescimo.to_string(),
                 taxa_centesimos,
                 acrescimo_centesimos,
             });
         }
-        condicoes.sort_by_key(|condicao| (condicao.parcelas, condicao.id));
+        // Agrupa por bandeira (o `grupo` do cadastro), e dentro dela por número de parcelas.
+        condicoes.sort_by(|a, b| (&a.grupo, a.parcelas, a.id).cmp(&(&b.grupo, b.parcelas, b.id)));
         if !condicoes.is_empty() {
             formas.push(Forma {
                 id,
@@ -502,11 +516,34 @@ impl Cobranca {
     fn a_prazo(&self) -> bool {
         self.recebido < self.total
     }
+
+    fn registrado(&self) -> PagamentoRegistrado {
+        PagamentoRegistrado {
+            forma: self.forma.clone(),
+            valor: reais(self.total),
+            parcelas: self.parcelas,
+            a_prazo: self.a_prazo(),
+            parcelas_detalhe: self.detalhe.clone(),
+        }
+    }
 }
 
-/// Uma forma de pagamento no formato do servidor. Uma parcela é à vista e entra paga hoje; mais de uma é venda a
-/// prazo: as parcelas ficam em aberto, a primeira no mês seguinte e as outras de mês em mês (como no PDV web).
-/// O que sobra da divisão em centavos vai para a última parcela.
+/// Intervalos entre parcelas que o servidor aceita: (meses, dias) somados a cada parcela.
+fn intervalo(periodicidade: &str) -> Option<(u32, u64)> {
+    match periodicidade {
+        "P7D" => Some((0, 7)),
+        "P15D" => Some((0, 15)),
+        "P1M" => Some((1, 0)),
+        "P2M" => Some((2, 0)),
+        "P3M" => Some((3, 0)),
+        "P6M" => Some((6, 0)),
+        "P12M" => Some((12, 0)),
+        _ => None,
+    }
+}
+
+/// Uma forma de pagamento no formato do servidor. À vista entra paga hoje; a prazo (mais de uma parcela, ou boleto) as parcelas ficam em aberto, a primeira no mês seguinte e as outras de mês em mês, a menos que o operador
+/// escolha outro primeiro vencimento ou intervalo. Os valores nunca são escolhidos: o que sobra da divisão em centavos vai para a última parcela.
 fn cobrar(formas: &[Forma], pagamento: &PagamentoDeEntrada, hoje: NaiveDate) -> Resultado<Cobranca> {
     let forma = formas
         .iter()
@@ -524,8 +561,19 @@ fn cobrar(formas: &[Forma], pagamento: &PagamentoDeEntrada, hoje: NaiveDate) -> 
     let total = base + dividir(base as i128 * condicao.acrescimo_centesimos as i128, 10_000);
 
     let quantidade = condicao.parcelas;
-    let a_vista = quantidade == 1;
-    let primeira = if a_vista { hoje } else { hoje.checked_add_months(Months::new(1)).unwrap_or(hoje) };
+    let a_vista = !condicao.a_prazo;
+    let preenchido = |texto: &Option<String>| texto.as_deref().map(str::trim).filter(|t| !t.is_empty() && !a_vista).map(str::to_string);
+    let periodicidade = preenchido(&pagamento.periodicidade).unwrap_or_else(|| "P1M".to_string());
+    let (meses, dias) = intervalo(&periodicidade)
+        .ok_or_else(|| Erro::novo("intervalo_invalido", format!("Escolha um intervalo válido para as parcelas em {}.", forma.nome)))?;
+    let primeira = match preenchido(&pagamento.primeiro_vencimento) {
+        Some(texto) => NaiveDate::parse_from_str(&texto, "%Y-%m-%d")
+            .ok()
+            .filter(|data| *data >= hoje && data.year() <= 9999)
+            .ok_or_else(|| Erro::novo("vencimento_invalido", format!("O 1º vencimento em {} não pode ser antes de hoje.", forma.nome)))?,
+        None if a_vista => hoje,
+        None => hoje.checked_add_months(Months::new(1)).unwrap_or(hoje),
+    };
     let mut parcelas = Vec::new();
     let mut detalhe = Vec::new();
     for indice in 0..quantidade {
@@ -534,7 +582,11 @@ fn cobrar(formas: &[Forma], pagamento: &PagamentoDeEntrada, hoje: NaiveDate) -> 
             valor += total % quantidade;
         }
         let receber = valor - dividir(valor as i128 * condicao.taxa_centesimos as i128, 10_000);
-        let vencimento = primeira.checked_add_months(Months::new(indice as u32)).unwrap_or(primeira);
+        // Sempre a partir da primeira: um dia 31 não vira 28 para as parcelas seguintes.
+        let vencimento = primeira
+            .checked_add_months(Months::new(indice as u32 * meses))
+            .and_then(|data| data.checked_add_days(Days::new(indice as u64 * dias)))
+            .ok_or_else(|| Erro::novo("vencimento_invalido", format!("Confira o 1º vencimento em {}.", forma.nome)))?;
         let mut parcela = json!({
             "numero_parcela": format!("{}/{quantidade}", indice + 1),
             "numero_documento": ulid::Ulid::new().to_string(),
@@ -560,7 +612,7 @@ fn cobrar(formas: &[Forma], pagamento: &PagamentoDeEntrada, hoje: NaiveDate) -> 
             "forma_pagamento_id": forma.id,
             "parcelamento_id": condicao.id,
             "valor_base": reais(base), "valor_total": reais(total),
-            "dia_vencimento": primeira.day().min(30), "periodicidade": "P1M",
+            "dia_vencimento": primeira.day().min(30), "periodicidade": periodicidade,
             "modalidade": if a_vista { "avista" } else { "parcelado" },
             "parcelas": parcelas,
         }),
@@ -637,6 +689,7 @@ pub fn previa(banco: &Banco, alcada: &Alcada, entrada: &EntradaDeVenda) -> Resul
         restante: reais(itens.total - cobrancas.base),
         dinheiro: reais(cobrancas.dinheiro),
         a_prazo: reais(cobrancas.a_prazo),
+        pagamentos: cobrancas.lista.iter().map(Cobranca::registrado).collect(),
     })
 }
 
@@ -776,17 +829,7 @@ pub fn registrar(banco: &Banco, operador: &Pessoa, alcada: &Alcada, entrada: &En
         vendedor,
         observacao: observacao.map(str::to_string),
         total,
-        pagamentos: cobrancas
-            .lista
-            .iter()
-            .map(|c| PagamentoRegistrado {
-                forma: c.forma.clone(),
-                valor: reais(c.total),
-                parcelas: c.parcelas,
-                a_prazo: c.a_prazo(),
-                parcelas_detalhe: c.detalhe.clone(),
-            })
-            .collect(),
+        pagamentos: cobrancas.lista.iter().map(Cobranca::registrado).collect(),
         entregue: entregue.map(reais),
         troco: entregue.map(|entregue| reais(entregue - cobrancas.dinheiro)),
     })

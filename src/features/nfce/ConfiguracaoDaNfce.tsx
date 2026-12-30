@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, Loader2, RefreshCw } from "lucide-react";
 import { type FormEvent, useId, useState } from "react";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -109,6 +110,7 @@ function FormularioDaNfceEmDialogo({ configuracao }: { configuracao: Configuraca
     onSuccess: async (nova) => {
       queryClient.setQueryData(consultaDaConfiguracaoNfce.queryKey, nova);
       setAberto(false);
+      toast.success("Configuração da NFC-e salva com sucesso.", { id: "nfce-salva", duration: 2000 });
     },
   });
 
@@ -173,14 +175,14 @@ function FormularioDaNfceEmDialogo({ configuracao }: { configuracao: Configuraca
           </div>
           <div className="grid grid-cols-2 gap-3">
             <Campo id={ids.serie} rotulo="Série" erro={erros.serie}>
-              <Input id={ids.serie} inputMode="numeric" value={formulario.serie} disabled={bloqueado} onChange={(e) => alterar("serie", e.target.value)} />
+              <Input id={ids.serie} inputMode="numeric" value={formulario.serie} disabled={bloqueado || !formulario.ativo} onChange={(e) => alterar("serie", e.target.value)} />
             </Campo>
             <Campo id={ids.numero} rotulo="Próximo número" erro={erros.proximo_numero} ajuda="Nunca menor que o da última nota emitida na série.">
               <Input
                 id={ids.numero}
                 inputMode="numeric"
                 value={formulario.proximo_numero}
-                disabled={bloqueado}
+                disabled={bloqueado || !formulario.ativo}
                 onChange={(e) => alterar("proximo_numero", e.target.value)}
               />
             </Campo>

@@ -20,6 +20,10 @@ import { useSincronizacaoDoPdv } from "./sincronizacao";
 
 const plural = (quantidade: number, singular: string, mais: string) => `${quantidade} ${quantidade === 1 ? singular : mais}`;
 
+// Itens da barra de ações: sem borda própria e com o atalho discreto.
+const ITEM =
+  "h-8 border-0 bg-transparent px-2.5 shadow-none hover:bg-background dark:bg-transparent [&_kbd]:border-0 [&_kbd]:bg-transparent [&_kbd]:px-0 [&_kbd]:opacity-60";
+
 // Moldura do PDV: cabeçalho com a situação do caixa e, abaixo, a venda.
 export function TelaPdv() {
   const navigate = useNavigate();
@@ -39,15 +43,24 @@ export function TelaPdv() {
 
   return (
     <div className="flex h-screen flex-col">
-      <header className="flex items-center justify-between border-b px-4 py-3">
-        <div>
-          <p className="font-semibold">{estado?.terminal.nome}</p>
-          <p className="text-sm text-muted-foreground">{empresa?.nome_fantasia ?? empresa?.razao_social}</p>
-          {caixa && (
-            <p className="text-xs text-muted-foreground" role="status">
-              Caixa aberto por {caixa.aberto_por.nome} às {horaDaAbertura}
-              {caixa.turno ? ` · ${caixa.turno}` : ""}
-              {caixa.servidor_caixa_id === null ? " · aguardando confirmação" : ""}
+      <header className="flex items-stretch justify-between gap-4 border-b px-4 py-2">
+        <div className="flex min-w-0 flex-col justify-center">
+          <p className="text-2xl leading-tight font-bold text-primary">{estado?.terminal.nome}</p>
+          <p className="text-sm text-muted-foreground" role="status">
+            {[
+              empresa?.nome_fantasia ?? empresa?.razao_social,
+              caixa && `Caixa aberto por ${caixa.aberto_por.nome} às ${horaDaAbertura}`,
+              caixa?.turno,
+              caixa && caixa.servidor_caixa_id === null && "aguardando confirmação",
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+          {catalogo && (
+            <p className="text-xs text-muted-foreground/80" role="status">
+              {catalogo.baixado
+                ? `Catálogo: ${plural(catalogo.produtos, "produto", "produtos")}, ${plural(catalogo.formas_pagamento, "forma de pagamento", "formas de pagamento")}, ${plural(catalogo.vendedores, "vendedor", "vendedores")}`
+                : "Catálogo ainda não baixado: a venda espera a conexão"}
             </p>
           )}
           {fila && fila.pendentes > 0 && (
@@ -61,30 +74,28 @@ export function TelaPdv() {
               O dinheiro do caixa passou do limite: faça uma sangria.
             </p>
           )}
-          {catalogo && (
-            <p className="text-xs text-muted-foreground" role="status">
-              {catalogo.baixado
-                ? `Catálogo: ${plural(catalogo.produtos, "produto", "produtos")}, ${plural(catalogo.formas_pagamento, "forma de pagamento", "formas de pagamento")}, ${plural(catalogo.vendedores, "vendedor", "vendedores")}`
-                : "Catálogo ainda não baixado: a venda espera a conexão"}
-            </p>
-          )}
         </div>
-        <div className="flex items-center gap-4">
-          {caixa && (
-            <>
-              <VendasDoCaixa />
-              <MovimentoDeCaixa tipo="sangria" />
-              <MovimentoDeCaixa tipo="suprimento" />
-              <FecharCaixa />
-            </>
-          )}
-          <ClientesDoPdv />
-          <p className="text-sm">{sessao?.operador.nome}</p>
-          <BotaoTelaCheia />
-          <Button variant="outline" onClick={() => navigate({ to: "/" })}>
-            <Menu aria-hidden />
-            Menu <Tecla id="menu" />
-          </Button>
+        <div className="flex flex-col items-end justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <p className="text-sm text-muted-foreground">{sessao?.operador.nome}</p>
+            <BotaoTelaCheia compacto />
+          </div>
+          <nav aria-label="Ações do caixa" className="flex flex-wrap items-center justify-end gap-0.5 rounded-lg border bg-muted/50 p-0.5">
+            {caixa && (
+              <>
+                <VendasDoCaixa className={ITEM} />
+                <MovimentoDeCaixa tipo="sangria" className={ITEM} />
+                <MovimentoDeCaixa tipo="suprimento" className={ITEM} />
+                <FecharCaixa className={ITEM} />
+              </>
+            )}
+            <ClientesDoPdv className={ITEM} />
+            <span aria-hidden className="mx-1 h-5 w-px bg-border" />
+            <Button variant="outline" className={ITEM} onClick={() => navigate({ to: "/" })}>
+              <Menu aria-hidden />
+              Menu <Tecla id="menu" />
+            </Button>
+          </nav>
         </div>
       </header>
       <TelaVenda />

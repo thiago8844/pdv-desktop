@@ -8,12 +8,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useAtalho } from "@/features/atalhos/contexto";
 import { atalhoDaForma, type IdDoAtalho } from "@/features/atalhos/mapa";
 import { Tecla } from "@/features/atalhos/Tecla";
-import type { Condicao, FormaDePagamento } from "@/lib/comandos";
+import type { Condicao, FormaDePagamento, PagamentoRegistrado } from "@/lib/comandos";
 
-import { emTexto, type LinhaDePagamento } from "./calculos";
+import { condicaoPadrao, emTexto, type LinhaDePagamento } from "./calculos";
+import { ParcelasDaForma } from "./ParcelasDaForma";
 
-const nomeDaCondicao = ({ parcelas, acrescimo }: Condicao) => {
-  const rotulo = parcelas === 1 ? "À vista" : `${parcelas}x`;
+const semParcelamento = { primeiro_vencimento: undefined, periodicidade: undefined };
+
+/** O `grupo` é a bandeira (ou banco) do cadastro, mostrado como no PDV web. */
+const nomeDaCondicao = ({ grupo, parcelas, a_prazo, acrescimo }: Condicao) => {
+  const rotulo = [grupo, a_prazo ? `${parcelas}x` : "À vista"].filter(Boolean).join(" · ");
   const juros = Number(acrescimo);
   return juros > 0 ? `${rotulo} · +${juros.toLocaleString("pt-BR")}%` : rotulo;
 };
@@ -29,12 +33,14 @@ type Props = {
   linhas: LinhaDePagamento[];
   /** O que cada forma cobre dos itens, em centavos (a forma sem valor digitado mostra o que falta). */
   valores: (bigint | null)[];
+  /** As parcelas calculadas pelo núcleo, na ordem das linhas. */
+  previa?: PagamentoRegistrado[];
   desabilitado: boolean;
   onChange: (linhas: LinhaDePagamento[]) => void;
 };
 
 // Uma ou mais formas de pagamento da venda: forma, condição (à vista ou parcelas) e quanto dos itens cada uma cobre.
-export function PagamentoDaVenda({ formas, linhas, valores, desabilitado, onChange }: Props) {
+export function PagamentoDaVenda({ formas, linhas, valores, previa, desabilitado, onChange }: Props) {
   const id = useId();
   const [condicaoAberta, setCondicaoAberta] = useState(false);
   // As teclas mexem na última linha: a que o operador acabou de acrescentar, ou a única.
@@ -45,7 +51,7 @@ export function PagamentoDaVenda({ formas, linhas, valores, desabilitado, onChan
     onChange(linhas.map((linha) => (linha.chave === chave ? { ...linha, ...mudanca } : linha)));
 
   const escolherForma = (forma: FormaDePagamento) => {
-    if (ultima) alterar(ultima.chave, { forma_id: forma.id, condicao_id: forma.condicoes[0].id });
+    if (ultima) alterar(ultima.chave, { forma_id: forma.id, condicao_id: condicaoPadrao(forma), ...semParcelamento });
   };
 
   const adicionar = () => {
@@ -57,7 +63,7 @@ export function PagamentoDaVenda({ formas, linhas, valores, desabilitado, onChan
     );
     onChange([
       ...fixas,
-      { chave: Math.max(0, ...linhas.map((linha) => linha.chave)) + 1, forma_id: forma.id, condicao_id: forma.condicoes[0].id, valor: "" },
+      { chave: Math.max(0, ...linhas.map((linha) => linha.chave)) + 1, forma_id: forma.id, condicao_id: condicaoPadrao(forma), valor: "" },
     ]);
   };
 
@@ -113,7 +119,7 @@ export function PagamentoDaVenda({ formas, linhas, valores, desabilitado, onChan
                 value={String(linha.forma_id)}
                 onValueChange={(escolhida) => {
                   const nova = formas.find((atual) => String(atual.id) === escolhida);
-                  if (nova) alterar(linha.chave, { forma_id: nova.id, condicao_id: nova.condicoes[0].id });
+                  if (nova) alterar(linha.chave, { forma_id: nova.id, condicao_id: condicaoPadrao(nova), ...semParcelamento });
                 }}
               >
                 <SelectTrigger aria-label={`Forma de pagamento ${indice + 1}`} className="h-10 flex-1">
@@ -145,7 +151,7 @@ export function PagamentoDaVenda({ formas, linhas, valores, desabilitado, onChan
                 onValueChange={(escolhida) => alterar(linha.chave, { condicao_id: Number(escolhida) })}
                 {...(eUltima ? { open: condicaoAberta, onOpenChange: setCondicaoAberta } : {})}
               >
-                <SelectTrigger aria-label={`Condição de ${forma.nome}`} className="h-10">
+                <SelectTrigger aria-label={`Condição de ${forma.nome}`} className="h-10 w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -161,12 +167,21 @@ export function PagamentoDaVenda({ formas, linhas, valores, desabilitado, onChan
               id={`${id}-${linha.chave}`}
               inputMode="decimal"
               aria-label={`Valor em ${forma?.nome ?? "forma de pagamento"}`}
-              aria-invalid={valor === null}
+              // Sem valor digitado nem itens (venda nova) não há erro a apontar.
+              aria-invalid={valor === null && (linha.valor.trim() !== "" || linhas.length > 1)}
               placeholder={valor !== null ? emTexto(valor) : "0,00"}
               className="h-10 text-right"
               value={linha.valor}
               onChange={(evento) => alterar(linha.chave, { valor: evento.target.value })}
             />
+            {forma && forma.condicoes.find(({ id }) => id === linha.condicao_id)?.a_prazo && (
+              <ParcelasDaForma
+                linha={linha}
+                nome={[forma.nome, forma.condicoes.find(({ id }) => id === linha.condicao_id)?.grupo].filter(Boolean).join(" · ")}
+                pagamento={previa?.[indice]}
+                onChange={(mudanca) => alterar(linha.chave, mudanca)}
+              />
+            )}
           </div>
         );
       })}

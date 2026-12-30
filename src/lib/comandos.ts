@@ -127,7 +127,8 @@ export type ValoresDoCaixa = {
 };
 /** `valores` é `null` na conferência cega. */
 export type ResumoDoCaixa = { valores: ValoresDoCaixa | null; acima_do_limite: boolean };
-export type Fechamento = { esperado: string; contado: string; diferenca: string };
+/** `esperado` e `diferenca` são `null` na conferência cega. */
+export type Fechamento = { esperado: string | null; contado: string; diferenca: string | null };
 export type Movimento = "sangria" | "suprimento";
 
 export type ResumoDaFila = { pendentes: number; aviso: string | null };
@@ -168,8 +169,15 @@ export type ProdutoDoCatalogo = {
 
 /** `desconto`: reais ("5,00") ou percentual ("10%"); vazio é sem desconto. */
 export type ItemDaVenda = { id: number; quantidade: string; valor_unitario: string | null; desconto: string | null };
-export type PagamentoDaVenda = { forma_id: number; condicao_id: number; valor: string };
-export type Condicao = { id: number; grupo: string; parcelas: number; taxa: string; acrescimo: string };
+export type PagamentoDaVenda = {
+  forma_id: number;
+  condicao_id: number;
+  valor: string;
+  /** AAAA-MM-DD e intervalo ("P1M"): só valem para condição parcelada; sem eles, daqui a um mês e mensal. */
+  primeiro_vencimento?: string;
+  periodicidade?: string;
+};
+export type Condicao = { id: number; grupo: string; parcelas: number; a_prazo: boolean; taxa: string; acrescimo: string };
 export type FormaDePagamento = { id: number; nome: string; tipo: string; condicoes: Condicao[] };
 /** Contas do núcleo enquanto o operador escolhe as formas. Valores em reais com ponto ("12.30"). */
 export type TotaisDaVenda = { bruto: string; descontos: string; liquido: string };
@@ -184,6 +192,8 @@ export type PreviaDaVenda = {
   restante: string;
   dinheiro: string;
   a_prazo: string;
+  /** Cada forma com as parcelas que a venda vai gerar, na ordem escolhida. */
+  pagamentos: PagamentoRegistrado[];
 };
 export type ItemDoComprovante = {
   nome: string;
@@ -246,6 +256,10 @@ export type VendaDoCaixa = {
   cancelada: boolean;
   pode_cancelar: boolean;
 };
+export type DetalhesDaVenda = VendaRegistrada & { cliente: string | null };
+export const detalhesDaVenda = (venda: string) => invoke<DetalhesDaVenda>("detalhes_da_venda", { venda });
+/** Traz do servidor a NFC-e e o cancelamento das vendas, inclusive o que foi feito pelo sistema web. */
+export const sincronizarVendas = (vendas: string[]) => invoke<void>("sincronizar_vendas", { vendas });
 export const vendasDoCaixa = () => invoke<VendaDoCaixa[]>("vendas_do_caixa");
 /** `cancelarNota`: a venda tem NFC-e autorizada e o motivo também serve de justificativa para cancelá-la (15 a 255 caracteres). */
 export const cancelarVenda = (venda: string, motivo: string, cancelarNota = false) =>
@@ -463,6 +477,10 @@ export const lerConfiguracaoDaImpressora = () => invoke<ConfiguracaoDaImpressora
 export const salvarConfiguracaoDaImpressora = (configuracao: ConfiguracaoDaImpressora, senha?: string) =>
   invoke<void>("salvar_configuracao_impressora", { configuracao, senha: senha ?? null });
 export const imprimirTermico = (linhas: LinhaTermica[]) => invoke<void>("imprimir_termico", { linhas });
+/** "Salvar como" em PDF: devolvem o caminho gravado, ou `null` se o operador desistiu. */
+export const salvarPdf = (nome: string, linhas: LinhaTermica[], colunas: number) =>
+  invoke<string | null>("salvar_pdf", { nome, linhas, colunas });
+export const salvarDanfe = (venda: string) => invoke<string | null>("salvar_danfe", { venda });
 export const abrirGaveta = () => invoke<void>("abrir_gaveta");
 export const testarImpressora = () => invoke<void>("testar_impressora");
 export type ImpressoraDoSistema = { nome: string; padrao: boolean };

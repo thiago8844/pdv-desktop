@@ -1,4 +1,4 @@
-import type { PagamentoDaVenda, ProdutoDoCatalogo } from "@/lib/comandos";
+import type { FormaDePagamento, PagamentoDaVenda, ProdutoDoCatalogo } from "@/lib/comandos";
 
 // Só para mostrar o total ao operador: quem confere e grava a venda é o núcleo, com a mesma conta em inteiros.
 // Preço em 1/100.000 de real, quantidade em milésimos, total em centavos.
@@ -78,7 +78,15 @@ export const emTexto = (centavos: bigint) => (Number(centavos) / 100).toFixed(2)
 export const centavosDe = (texto: string) => BigInt(texto.replace(".", ""));
 
 /** Uma forma de pagamento na tela. Valor vazio quer dizer "o que falta". */
-export type LinhaDePagamento = { chave: number; forma_id: number; condicao_id: number; valor: string };
+export type LinhaDePagamento = {
+  chave: number;
+  forma_id: number;
+  condicao_id: number;
+  valor: string;
+  /** Parcelado: 1º vencimento (AAAA-MM-DD) e intervalo escolhidos; sem eles vale o padrão do núcleo. */
+  primeiro_vencimento?: string;
+  periodicidade?: string;
+};
 
 /**
  * Quanto cada forma cobre dos itens, em centavos. A primeira forma sem valor digitado recebe o que falta; valor
@@ -97,12 +105,18 @@ export function valoresDasFormas(linhas: LinhaDePagamento[], total: bigint | nul
   });
 }
 
+/** A condição com que uma forma começa: à vista, se ela tiver. */
+export const condicaoPadrao = (forma: FormaDePagamento) =>
+  (forma.condicoes.find(({ parcelas }) => parcelas === 1) ?? forma.condicoes[0]).id;
+
 /** O que vai para o núcleo, ou `null` se alguma forma ainda não tem valor válido. */
 export function pagamentosDaVenda(linhas: LinhaDePagamento[], valores: (bigint | null)[]): PagamentoDaVenda[] | null {
   if (linhas.length === 0 || valores.some((valor) => valor === null)) return null;
-  return linhas.map(({ forma_id, condicao_id }, indice) => ({
+  return linhas.map(({ forma_id, condicao_id, primeiro_vencimento, periodicidade }, indice) => ({
     forma_id,
     condicao_id,
+    primeiro_vencimento: primeiro_vencimento || undefined,
+    periodicidade,
     valor: emTexto(valores[indice] as bigint),
   }));
 }

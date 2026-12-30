@@ -141,10 +141,22 @@ pub struct RecusaDaNfce {
     pub erros: Vec<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct SituacoesDasVendas {
+    pub vendas: Vec<SituacaoDaVenda>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SituacaoDaVenda {
+    pub operacao_id: String,
+    pub cancelada: bool,
+    pub cliente: Option<String>,
+    pub nota: Option<SituacaoDaNota>,
+}
+
 /// Situação de uma nota no servidor (`GET /nfce/{id}` e cancelamento).
 #[derive(Debug, Clone, Deserialize)]
 pub struct SituacaoDaNota {
-    #[allow(dead_code)]
     pub id: i64,
     pub numero: Option<i64>,
     pub serie: Option<i64>,
@@ -542,6 +554,17 @@ impl Api {
             }
             Err((erro, _)) => Err(erro),
         }
+    }
+
+    /// Situação, no servidor, de vendas já enviadas por este terminal.
+    pub async fn situacoes_das_vendas(&self, token: &str, token_do_operador: &str, vendas: &[&str]) -> Resultado<SituacoesDasVendas> {
+        let pedido = self
+            .cliente
+            .post(format!("{}/vendas/situacoes", self.base))
+            .bearer_auth(token)
+            .header("X-PDV-Operador", token_do_operador)
+            .json(&json!({ "vendas": vendas }));
+        self.enviar(pedido).await.map_err(|(erro, _)| erro)
     }
 
     pub async fn contingencia(&self, token: &str, token_do_operador: &str) -> Resultado<SituacaoDaContingencia> {

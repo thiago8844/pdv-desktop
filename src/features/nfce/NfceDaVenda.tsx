@@ -116,7 +116,18 @@ function Resultado({ nota }: { nota: NotaDaVenda }) {
 
 // Bloco "NFC-e" do diálogo da venda registrada, conforme a política do PDV: nunca, perguntando ou sempre.
 // A emissão só começa depois que o servidor recebe a venda (o núcleo sobe a fila antes de pedir a nota).
-export function NfceDaVenda({ venda, politica, documentoDoCliente }: { venda: string; politica: PoliticaNfce; documentoDoCliente: string | null }) {
+export function NfceDaVenda({
+  venda,
+  politica,
+  documentoDoCliente,
+  manual = false,
+}: {
+  venda: string;
+  politica: PoliticaNfce;
+  documentoDoCliente: string | null;
+  /** Lista de vendas: nada de emitir sozinho nem perguntar. */
+  manual?: boolean;
+}) {
   const idCpf = useId();
   const idEmail = useId();
   const idMotivo = useId();
@@ -126,7 +137,7 @@ export function NfceDaVenda({ venda, politica, documentoDoCliente }: { venda: st
   const [erros, setErros] = useState<{ cpf?: string; email?: string }>({});
   const emissao = usarEmissao(venda);
   const emitindo = emissao.isPending || nota?.situacao === "emitindo";
-  const jaTemNota = nota !== undefined && nota !== null && ["autorizada", "contingencia", "cancelada", "incerta"].includes(nota.situacao);
+  const jaTemNota = nota !== undefined && nota !== null && ["autorizada", "contingencia", "incerta", ...(manual ? [] : ["cancelada"])].includes(nota.situacao);
 
   const [motivo, setMotivo] = useState(MOTIVO_SUGERIDO);
   const [erroDoMotivo, setErroDoMotivo] = useState<string | null>(null);
@@ -159,7 +170,7 @@ export function NfceDaVenda({ venda, politica, documentoDoCliente }: { venda: st
   // Política automática: emite assim que a venda é registrada, uma vez só, com o documento do cliente se houver.
   const disparou = useRef(false);
   useEffect(() => {
-    if (politica === "nfc_automatica" && nota === null && !disparou.current) {
+    if (!manual && politica === "nfc_automatica" && nota === null && !disparou.current) {
       disparou.current = true;
       emitir(cpf, email);
     }
@@ -256,12 +267,12 @@ export function NfceDaVenda({ venda, politica, documentoDoCliente }: { venda: st
               )}
             </div>
           </div>
-          <p className="text-sm">{politica === "nfc_perguntar" && !nota && !emissao.error ? "Emitir a NFC-e desta venda?" : ""}</p>
+          <p className="text-sm">{!manual && politica === "nfc_perguntar" && !nota && !emissao.error ? "Emitir a NFC-e desta venda?" : ""}</p>
           <div className="flex gap-2">
             <Button type="submit" variant="outline">
               {nota?.situacao === "rejeitada" || emissao.error ? "Tentar emitir de novo" : "Emitir NFC-e"} <Tecla id="emitirNfce" />
             </Button>
-            {politica === "nfc_perguntar" && !nota && !emissao.error && (
+            {!manual && politica === "nfc_perguntar" && !nota && !emissao.error && (
               <Button type="button" variant="ghost" onClick={() => setDispensada(true)}>
                 Não emitir
               </Button>

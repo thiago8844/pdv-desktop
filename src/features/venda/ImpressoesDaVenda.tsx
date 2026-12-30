@@ -1,4 +1,4 @@
-import { Printer } from "lucide-react";
+import { Download, Printer } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -13,6 +13,7 @@ import {
   imprimirTermico,
   type LinhaTermica,
   mensagemDeErro,
+  salvarPdf,
   type NotaPromissoria as ConfiguracaoDaPromissoria,
 } from "@/lib/comandos";
 
@@ -27,12 +28,14 @@ function Pergunta({
   estado,
   aoImprimir,
   aoDispensar,
+  aoSalvar,
   atalho,
 }: {
   texto: string;
   estado: Estado;
   aoImprimir: () => void;
   aoDispensar: () => void;
+  aoSalvar: () => void;
   atalho?: boolean;
 }) {
   if (estado === "dispensado") return null;
@@ -43,6 +46,9 @@ function Pergunta({
         <Button type="button" variant="outline" size="sm" onClick={aoImprimir}>
           <Printer aria-hidden /> {estado === "impresso" ? "Imprimir de novo" : "Imprimir"}
           {atalho && estado === "perguntando" && <Tecla id="imprimir" />}
+        </Button>
+        <Button type="button" variant="outline" size="sm" onClick={aoSalvar}>
+          <Download aria-hidden /> Salvar PDF
         </Button>
         {estado === "perguntando" && (
           <Button type="button" variant="ghost" size="sm" onClick={aoDispensar}>
@@ -78,6 +84,14 @@ export function ImpressoesDaVenda({
       documento === "comprovante" ? linhasDoComprovante(recibo, termica.colunas) : linhasDaPromissoria(recibo, termica.colunas);
     imprimirTermico(linhas).catch((erro) => toast.error(mensagemDeErro(erro)));
   };
+  const salvar = (documento: "comprovante" | "promissoria") => {
+    const colunas = termica?.colunas ?? 48;
+    const linhas = documento === "comprovante" ? linhasDoComprovante(recibo, colunas) : linhasDaPromissoria(recibo, colunas);
+    const nome = `${documento === "comprovante" ? "comprovante_venda" : "promissoria_venda"}_${recibo.numero_local}.pdf`;
+    salvarPdf(nome, linhas, colunas)
+      .then((caminho) => caminho && toast.success(`PDF salvo em ${caminho}`))
+      .catch((erro) => toast.error(mensagemDeErro(erro)));
+  };
   const [doComprovante, setDoComprovante] = useState<Estado>(comprovante === "AUTOMATICA" ? "impresso" : "perguntando");
   const [daPromissoria, setDaPromissoria] = useState<Estado>("perguntando");
 
@@ -110,6 +124,7 @@ export function ImpressoesDaVenda({
           texto="Imprimir o comprovante?"
           estado={doComprovante}
           aoImprimir={imprimirComprovante}
+          aoSalvar={() => salvar("comprovante")}
           aoDispensar={() => setDoComprovante("dispensado")}
           atalho
         />
@@ -119,6 +134,7 @@ export function ImpressoesDaVenda({
           texto="Imprimir a nota promissória das parcelas a prazo?"
           estado={daPromissoria}
           aoImprimir={imprimirPromissoria}
+          aoSalvar={() => salvar("promissoria")}
           aoDispensar={() => setDaPromissoria("dispensado")}
         />
       )}

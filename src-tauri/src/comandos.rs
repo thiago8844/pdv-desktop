@@ -9,8 +9,13 @@ use crate::catalogo::{self, Situacao};
 use crate::api::{ClienteBuscado, ConfiguracaoNfce, ResultadoDaConsulta, ResultadoDaTransmissao, SituacaoDaContingencia};
 use crate::atualizacao;
 use crate::impressora::{self, ConfiguracaoImpressora, Linha};
+use crate::pdf;
+use std::path::PathBuf;
+use tauri::Manager;
+use tauri_plugin_dialog::DialogExt;
 use crate::nfce::{self, DadosDaConfiguracaoNfce, NotaLocal};
 use crate::cancelamento::{self, VendaDoCaixa};
+use crate::vendas::{self, DetalhesDaVenda};
 use crate::cliente::{self, CadastroDeCliente, ClienteNovo};
 use crate::venda::{self, Alcada, EntradaDeVenda, Forma, ItemDeEntrada, Previa, Produto, TotaisDosItens, VendaRegistrada, Vendedor};
 use crate::fila::{self, Resumo};
@@ -333,6 +338,57 @@ pub async fn imprimir_danfe(app: State<'_, Aplicacao>, venda: String) -> Resulta
     .await
 }
 
+/// Abre o "salvar como" do sistema, já em Documentos e com o nome sugerido. `None` se o operador desistir.
+/// Roda fora da thread da interface, que é quem desenha o diálogo.
+async fn escolher_destino(janela: tauri::AppHandle, nome: String) -> Resultado<Option<PathBuf>> {
+    let escolhido = tauri::async_runtime::spawn_blocking(move || {
+        let mut dialogo = janela.dialog().file().add_filter("PDF", &["pdf"]).set_file_name(nome.replace(['/', '\\'], "-"));
+        if let Ok(documentos) = janela.path().document_dir() {
+            dialogo = dialogo.set_directory(documentos);
+        }
+        dialogo.blocking_save_file()
+    })
+    .await
+    .map_err(|e| Erro::novo("disco", format!("Não foi possível abrir a escolha do arquivo: {e}")))?;
+    escolhido
+        .map(|arquivo| arquivo.into_path().map_err(|e| Erro::novo("disco", format!("Escolha uma pasta do computador: {e}"))))
+        .transpose()
+}
+
+fn nao_gravou(erro: std::io::Error) -> Erro {
+    Erro::novo("disco", format!("Não foi possível salvar o PDF: {erro}"))
+}
+
+/// Salva o comprovante (ou a promissória) em PDF onde o operador escolher. Devolve o caminho, ou `None` se desistiu.
+#[tauri::command]
+pub async fn salvar_pdf(janela: tauri::AppHandle, nome: String, linhas: Vec<Linha>, colunas: usize) -> Resultado<Option<String>> {
+    let Some(destino) = escolher_destino(janela, nome).await? else { return Ok(None) };
+    std::fs::write(&destino, pdf::gerar(&linhas, colunas)).map_err(nao_gravou)?;
+    Ok(Some(destino.display().to_string()))
+}
+
+/// Salva uma cópia do DANFE da NFC-e como `NFC{chave}.pdf`, onde o operador escolher.
+#[tauri::command]
+pub async fn salvar_danfe(janela: tauri::AppHandle, app: State<'_, Aplicacao>, venda: String) -> Resultado<Option<String>> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+    let pasta = app.pasta.clone();
+
+    let (origem, nome) = em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let Memoria { token, sessao } = &mut *memoria;
+        let aberta = sessao::exigir_logado(sessao.as_ref())?;
+        let origem = nfce::danfe_em_disco(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token }, aberta, &pasta, &venda).await?;
+        let chave = nfce::da_venda(&banco, &venda)?.and_then(|nota| nota.chave).unwrap_or_default();
+        Ok((origem, format!("NFC{chave}.pdf")))
+    })
+    .await?;
+
+    let Some(destino) = escolher_destino(janela, nome).await? else { return Ok(None) };
+    std::fs::copy(&origem, &destino).map_err(nao_gravou)?;
+    Ok(Some(destino.display().to_string()))
+}
+
 /// Notas da empresa em contingência (faixa de aviso e central). Só com conexão.
 #[tauri::command]
 pub async fn situacao_da_contingencia(app: State<'_, Aplicacao>) -> Resultado<SituacaoDaContingencia> {
@@ -541,6 +597,29 @@ pub async fn vendas_do_caixa(app: State<'_, Aplicacao>) -> Resultado<Vec<VendaDo
     let aberta = sessao::exigir_logado(memoria.sessao.as_ref())?;
     let permissoes = &aberta.operador.permissoes;
     cancelamento::listar(&app.banco, &aberta.operador.operador, permissoes.administrador, permissoes.cancelar_venda)
+}
+
+/// Itens, pagamentos e parcelas de uma venda deste computador.
+#[tauri::command]
+pub async fn detalhes_da_venda(app: State<'_, Aplicacao>, venda: String) -> Resultado<DetalhesDaVenda> {
+    let memoria = app.memoria.lock().await;
+    sessao::exigir_logado(memoria.sessao.as_ref())?;
+    vendas::detalhes(&app.banco, &venda)
+}
+
+/// Traz do servidor o que mudou nas vendas: NFC-e e cancelamentos feitos pelo sistema web.
+#[tauri::command]
+pub async fn sincronizar_vendas(app: State<'_, Aplicacao>, vendas: Vec<String>) -> Resultado<()> {
+    let banco = app.banco.clone();
+    let memoria = app.memoria.clone();
+
+    em_segundo_plano(async move {
+        let mut memoria = memoria.lock().await;
+        let Memoria { token, sessao } = &mut *memoria;
+        let aberta = sessao::exigir_logado(sessao.as_ref())?;
+        vendas::sincronizar(&banco, &mut Dispositivo { cofre: &CofreDoSistema, token }, aberta, &vendas).await
+    })
+    .await
 }
 
 /// Grava o cancelamento de uma venda do caixa aberto e tenta enviá-lo já.

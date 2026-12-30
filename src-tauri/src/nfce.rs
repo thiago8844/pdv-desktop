@@ -61,7 +61,7 @@ impl Situacao {
         }
     }
 
-    /// Já existe nota válida no servidor: não se pede outra.
+    /// Há uma nota (válida ou cancelada) no servidor.
     fn tem_nota(self) -> bool {
         matches!(self, Self::Autorizada | Self::Contingencia | Self::Cancelada)
     }
@@ -228,7 +228,7 @@ fn dados_do_consumidor(cpf: Option<&str>, email: Option<&str>) -> Resultado<(Opt
     Ok((cpf, email.map(str::to_string)))
 }
 
-/// Pede ao servidor a NFC-e da venda e guarda o desfecho. Uma nota já emitida (ou cancelada) volta como está, sem nova chamada.
+/// Pede ao servidor a NFC-e da venda e guarda o desfecho. Uma nota já emitida volta como está, sem nova chamada; uma cancelada pode ser emitida de novo.
 /// Recusa do emissor não é erro: devolve a nota `rejeitada` com o motivo, e o operador corrige e tenta de novo.
 pub async fn emitir(
     banco: &Banco,
@@ -246,7 +246,8 @@ pub async fn emitir(
         }
     }
     let atual = da_venda(banco, venda)?;
-    if let Some(nota) = atual.as_ref().filter(|nota| nota.situacao.tem_nota()) {
+    // A cancelada não vale mais: a venda pode receber outra nota.
+    if let Some(nota) = atual.as_ref().filter(|nota| nota.situacao.tem_nota() && nota.situacao != Situacao::Cancelada) {
         return Ok(nota.clone());
     }
     let (cpf, email) = dados_do_consumidor(cpf, email)?;
@@ -334,6 +335,12 @@ pub async fn consultar(
         .chamar(banco, api, |token| async move { api.nfce(&token, operador, id).await })
         .await?;
 
+    aplicar_situacao(&mut nota, situacao);
+    gravar(banco, &mut nota)?;
+    Ok(nota)
+}
+
+fn aplicar_situacao(nota: &mut NotaLocal, situacao: SituacaoDaNota) {
     nota.numero = situacao.numero;
     nota.serie = situacao.serie;
     nota.chave = situacao.chave.clone();
@@ -352,8 +359,19 @@ pub async fn consultar(
         Situacao::Emitindo => Some("A SEFAZ ainda não respondeu. Consulte de novo em instantes.".into()),
         _ => None,
     };
-    gravar(banco, &mut nota)?;
-    Ok(nota)
+}
+
+/// Guarda a nota que o servidor tem para a venda, mesmo que ela tenha sido emitida ou cancelada pelo sistema web.
+pub fn receber_do_servidor(banco: &Banco, venda: &str, situacao: SituacaoDaNota) -> Resultado<()> {
+    // Rascunho ainda não enviado à SEFAZ não muda o que o caixa sabe.
+    if situacao.status == "EM CADASTRO" {
+        return Ok(());
+    }
+    let mut nota = da_venda(banco, venda)?.unwrap_or_else(|| NotaLocal::nova(venda));
+    nota.nfce_id = Some(situacao.id);
+    nota.codigo = None;
+    aplicar_situacao(&mut nota, situacao);
+    gravar(banco, &mut nota)
 }
 
 /// Por que a venda ainda não pode ser cancelada por causa da nota (`None`: pode). Só a nota autorizada tem saída

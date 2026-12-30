@@ -17,7 +17,7 @@ use crate::{
     banco::Banco,
     caixa,
     erro::{Erro, Resultado},
-    fila, nfce,
+    fila, nfce, vendas,
 };
 
 const MAXIMO_DO_MOTIVO: usize = 500;
@@ -90,12 +90,20 @@ pub fn listar(banco: &Banco, operador: &Pessoa, administrador: bool, pode_cancel
             .collect()
     })?;
 
+    // Cancelada pelo sistema web: só se sabe depois de sincronizar as vendas.
+    let mut no_web = HashSet::new();
+    for registro in &registros {
+        if vendas::no_servidor(banco, &registro.id)?.cancelada {
+            no_web.insert(registro.id.clone());
+        }
+    }
+
     Ok(registros
         .into_iter()
         .filter(|registro| registro.operacao["tipo"] == "venda.registrar")
         .map(|registro| {
             let dados = &registro.operacao["dados"];
-            let cancelada = cancelamentos.contains(&registro.id);
+            let cancelada = cancelamentos.contains(&registro.id) || no_web.contains(&registro.id);
             VendaDoCaixa {
                 numero_local: registro.sequencia,
                 ocorrido_em: registro.operacao["ocorrido_em"].as_str().unwrap_or_default().to_string(),
