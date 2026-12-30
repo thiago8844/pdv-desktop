@@ -2,6 +2,14 @@ name: Gerar instalador Windows
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Máquina Windows para compilar (se a fila demorar, escolha a outra)
+        type: choice
+        default: windows-2022
+        options:
+          - windows-2022
+          - windows-latest
   push:
     branches: [main]
     paths: [.github/workflows/windows.yml]
@@ -12,7 +20,7 @@ permissions:
 jobs:
   windows:
     name: PDV Windows x64
-    runs-on: windows-latest
+    runs-on: ${{ inputs.runner || 'windows-2022' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
